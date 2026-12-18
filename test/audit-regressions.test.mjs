@@ -1868,3 +1868,187 @@ test('R2 P2-5: verify-sarif rejects directory URIs and nested docs/engine/ paths
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('R3 P2-5: verify-sarif requires real on-disk .mjs files inside repo root and resolves only explicit uriBaseId', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-sarif-r3-'));
+  const emptyRoot = path.join(tmpDir, 'empty-root');
+  fs.mkdirSync(emptyRoot, { recursive: true });
+  try {
+    const runVerifyCli = (sarifObj, filename, extraArgs = []) => {
+      const sarifPath = path.join(tmpDir, filename);
+      fs.writeFileSync(sarifPath, JSON.stringify(sarifObj));
+      const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath, ...extraArgs], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8'
+      });
+      return { status: cli.status, out: JSON.parse(cli.stdout) };
+    };
+
+    // (a) R3 counterexample 1: non-existent files under valid scope prefixes -> HOLD, exit 1
+    const missingRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            artifacts: [
+              { location: { uri: 'engine/audit-missing-8c4b.mjs' } },
+              { location: { uri: 'local/audit-missing-8c4b.mjs' } },
+              { location: { uri: 'web/audit-missing-8c4b.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'missing-files.sarif.json'
+    );
+    assert.equal(missingRes.status, 1);
+    assert.equal(missingRes.out.status, 'HOLD');
+    assert.equal(missingRes.out.scannedArtifactCount, 0);
+    assert.ok(missingRes.out.failures.includes('zero_scanned_artifacts'));
+    assert.ok(missingRes.out.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(missingRes.out.failures.includes('missing_expected_scope_local/'));
+    assert.ok(missingRes.out.failures.includes('missing_expected_scope_web/'));
+
+    // (b) R3 counterexample 2: docs/ paths with unreferenced originalUriBaseIds.SRC.uri="docs/" and NO uriBaseId -> HOLD, exit 1
+    const unrefBaseRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: { SRC: { uri: 'docs/' } },
+            artifacts: [
+              { location: { uri: 'docs/engine/angles.mjs' } },
+              { location: { uri: 'docs/local/serve.mjs' } },
+              { location: { uri: 'docs/web/main.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'unreferenced-base.sarif.json'
+    );
+    assert.equal(unrefBaseRes.status, 1);
+    assert.equal(unrefBaseRes.out.status, 'HOLD');
+    assert.equal(unrefBaseRes.out.scannedArtifactCount, 0);
+    assert.ok(unrefBaseRes.out.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(unrefBaseRes.out.failures.includes('missing_expected_scope_local/'));
+    assert.ok(unrefBaseRes.out.failures.includes('missing_expected_scope_web/'));
+
+    // (b2) Explicit uriBaseId pointing to docs/ joins docs/ (never strips it) -> HOLD, exit 1
+    const docsBaseRefRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: { SRC: { uri: 'docs/' } },
+            artifacts: [
+              { location: { uri: 'engine/angles.mjs', uriBaseId: 'SRC' } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'SRC' } },
+              { location: { uri: 'web/main.mjs', uriBaseId: 'SRC' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'explicit-docs-base.sarif.json'
+    );
+    assert.equal(docsBaseRefRes.status, 1);
+    assert.equal(docsBaseRefRes.out.status, 'HOLD');
+    assert.equal(docsBaseRefRes.out.scannedArtifactCount, 0);
+
+    // (b3) Unknown uriBaseId or traversal base -> HOLD, exit 1
+    const badBaseRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: { ESC: { uri: '../outside/' } },
+            artifacts: [
+              { location: { uri: 'engine/angles.mjs', uriBaseId: 'UNKNOWN_BASE' } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'ESC' } },
+              { location: { uri: 'web/main.mjs', uriBaseId: 'UNKNOWN_BASE' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'bad-base.sarif.json'
+    );
+    assert.equal(badBaseRes.status, 1);
+    assert.equal(badBaseRes.out.status, 'HOLD');
+    assert.equal(badBaseRes.out.scannedArtifactCount, 0);
+
+    // (c) Real existing files -> PASS, exit 0
+    const realSarif = {
+      runs: [
+        {
+          tool: { driver: { rules: [{ id: 'active-rule' }] } },
+          invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+          artifacts: [
+            { location: { uri: 'engine/angles.mjs' } },
+            { location: { uri: 'local/serve.mjs' } },
+            { location: { uri: 'web/main.mjs' } }
+          ],
+          results: []
+        }
+      ]
+    };
+    const realRes = runVerifyCli(realSarif, 'real-files.sarif.json');
+    assert.equal(realRes.status, 0);
+    assert.equal(realRes.out.status, 'PASS');
+    assert.equal(realRes.out.scannedArtifactCount, 3);
+    assert.deepEqual(realRes.out.failures, []);
+
+    // (c2) Explicit uriBaseId matching repo root (file:/// and empty SRCROOT) -> PASS, exit 0
+    const repoFileUri = `file:///${REPO_ROOT.replace(/\\/g, '/').replace(/^\//, '')}/`;
+    const explicitRootRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: {
+              SRCROOT: { uri: '' },
+              REPOABS: { uri: repoFileUri }
+            },
+            artifacts: [
+              { location: { uri: 'engine/angles.mjs', uriBaseId: 'SRCROOT' } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'REPOABS' } },
+              { location: { uri: 'web/main.mjs', uriBaseId: 'SRCROOT' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'explicit-root-base.sarif.json'
+    );
+    assert.equal(explicitRootRes.status, 0);
+    assert.equal(explicitRootRes.out.status, 'PASS');
+    assert.equal(explicitRootRes.out.scannedArtifactCount, 3);
+
+    // (d) Same real SARIF against an empty --root directory fails because files do not exist under --root
+    const emptyRootRes = runVerifyCli(realSarif, 'empty-root-check.sarif.json', ['--root', emptyRoot]);
+    assert.equal(emptyRootRes.status, 1);
+    assert.equal(emptyRootRes.out.status, 'HOLD');
+    assert.equal(emptyRootRes.out.scannedArtifactCount, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R3 P1-B: README accurately distinguishes startup rejection vs runtime expiry and LICENSE.md deletion upon written notice', () => {
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Startup rejection:/);
+  assert.match(readme, /exits immediately with code `1`/);
+  assert.match(readme, /Mid-session runtime expiry:/);
+  assert.match(readme, /node qa\/macro\.mjs/);
+  assert.match(readme, /403 EXPIRED/);
+  assert.match(readme, /only upon written notice\/request/i);
+  assert.match(readme, /optional housekeeping/i);
+  assert.doesNotMatch(readme, /delete local cache shards and derived copies as required by `LICENSE\.md`/i);
+  assert.doesNotMatch(readme, /delete all local cache copies per `LICENSE\.md`/i);
+});
