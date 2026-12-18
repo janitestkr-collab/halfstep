@@ -1,0 +1,98 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Apple Pro (custom) · surface: absolute · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · one-page monochrome print layout with visible Synthetic example provenance */
+
+:root {
+  --print-ink: #1D1D1F;
+  --print-muted: #515154;
+  --print-rule: #D2D2D7;
+  --print-paper: #FFFFFF;
+  --print-accent: #0066CC;
+  --print-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+}
+
+@page {
+  size: auto;
+  margin: 14mm;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--print-paper);
+  color: var(--print-ink);
+  font-family: var(--print-font);
+  font-size: 12pt;
+  line-height: 1.4;
+  overflow-x: clip;
+}
+
+.cmd-bar,
+.stage,
+.time-rail,
+.notice-bar,
+.skip-link {
+  display: none !important;
+}
+
+.print-brief {
+  display: block !important;
+  width: 100%;
+  background: var(--print-paper);
+  color: var(--print-ink);
+}
+
+.brief-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--print-rule);
+  margin-bottom: var(--space-4);
+}
+
+.brief-title {
+  margin: 0 0 var(--space-2) 0;
+  font-size: 18pt;
+  line-height: 1.2;
+}
+
+.brief-subtitle,
+.brief-meta {
+  margin: 0 0 var(--space-2) 0;
+  font-size: 10.5pt;
+  color: var(--print-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.brief-watermark {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--print-accent);
+  color: var(--print-accent);
+  font-size: 10pt;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.brief-section {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--print-rule);
+  break-inside: avoid;
+}
+
+.brief-heading {
+  margin: 0 0 var(--space-2) 0;
+  font-size: 12pt;
+  font-weight: 600;
+}
+
+.brief-call {
+  margin: 0 0 var(--space-2) 0;
+  font-size: 14pt;
+  font-weight: 600;
+  color: var(--print-ink);
+}
