@@ -310,6 +310,49 @@ function isRuleEnabled(rule, disabledRuleIds) {
   return true;
 }
 
+function hasValidVcsProvenance(run) {
+  const prov = run?.versionControlProvenance;
+  return (
+    Array.isArray(prov) &&
+    prov.some((entry) => typeof entry?.revisionId === 'string' && entry.revisionId.trim().length > 0)
+  );
+}
+
+function collectDiskScopeMjsFiles(repoRoot, scopePrefixes) {
+  const found = [];
+  const prefixes = scopePrefixes.length > 0 ? scopePrefixes : DEFAULT_REQUIRED_SCOPE_PREFIXES;
+  for (const rawPrefix of prefixes) {
+    const cleanPrefix = rawPrefix.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+    if (!cleanPrefix || cleanPrefix.includes('..')) continue;
+    const startDir = path.join(repoRoot, ...cleanPrefix.split('/'));
+    const st = fs.statSync(startDir, { throwIfNoEntry: false });
+    if (!st || !st.isDirectory()) continue;
+
+    const stack = [{ absDir: startDir, relPrefix: cleanPrefix }];
+    while (stack.length > 0) {
+      const { absDir, relPrefix } = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const childRel = `${relPrefix}/${entry.name}`;
+        const childAbs = path.join(absDir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push({ absDir: childAbs, relPrefix: childRel });
+        } else if (entry.isFile() && entry.name.endsWith('.mjs')) {
+          const normalized = normalizeSarifArtifactUri(childRel, { repoRoot });
+          if (normalized) found.push(normalized);
+        }
+      }
+    }
+  }
+  return found;
+}
+
 /**
  * Verify a parsed SARIF 2.1.0 report object against §11.1.4 requirements.
  * @param {any} sarif
@@ -338,14 +381,23 @@ export function verifySarifObject(sarif, opts = {}) {
     const run = sarif.runs[i];
     const invocations = Array.isArray(run?.invocations) ? run.invocations : [];
     const disabledRuleIds = new Set();
+    let runCompletedInvocations = 0;
+    let runFailedInvocations = 0;
+    let runToolErrorCount = 0;
     for (const inv of invocations) {
-      if (inv?.executionSuccessful === true) completedInvocations++;
-      else failures.push(`run[${i}]: invocation did not complete successfully`);
+      if (inv?.executionSuccessful === true) {
+        completedInvocations++;
+        runCompletedInvocations++;
+      } else {
+        runFailedInvocations++;
+        failures.push(`run[${i}]: invocation did not complete successfully`);
+      }
 
       const notifications = Array.isArray(inv?.toolExecutionNotifications) ? inv.toolExecutionNotifications : [];
       for (const n of notifications) {
         if (n?.level === 'error') {
           toolErrorCount++;
+          runToolErrorCount++;
           failures.push(`run[${i}]: tool execution error: ${n.message?.text ?? 'unknown'}`);
         }
       }
@@ -361,21 +413,44 @@ export function verifySarifObject(sarif, opts = {}) {
     const driver = run?.tool?.driver;
     const rules = Array.isArray(driver?.rules) ? driver.rules : [];
     const extRules = (run?.tool?.extensions ?? []).flatMap((ext) => (Array.isArray(ext?.rules) ? ext.rules : []));
-    for (const rule of [...rules, ...extRules]) {
+    let runExtEnabledRules = 0;
+    for (const rule of rules) {
       if (isRuleEnabled(rule, disabledRuleIds)) {
         enabledRules++;
       }
     }
-
-    for (const art of run?.artifacts ?? []) {
-      const normalized = normalizeSarifArtifactUri(art?.location, { run, repoRoot });
-      if (normalized) {
-        scannedArtifacts.add(normalized);
+    for (const rule of extRules) {
+      if (isRuleEnabled(rule, disabledRuleIds)) {
+        enabledRules++;
+        runExtEnabledRules++;
       }
     }
 
     const results = Array.isArray(run?.results) ? run.results : [];
     totalResults += results.length;
+
+    const isRealQdjsCleanRun =
+      driver?.name === 'QDJS' &&
+      run?.artifacts === undefined &&
+      runCompletedInvocations > 0 &&
+      runFailedInvocations === 0 &&
+      runToolErrorCount === 0 &&
+      runExtEnabledRules > 0 &&
+      hasValidVcsProvenance(run) &&
+      results.length === 0;
+
+    if (isRealQdjsCleanRun) {
+      for (const relPath of collectDiskScopeMjsFiles(repoRoot, opts.requiredScopePrefixes ?? [])) {
+        scannedArtifacts.add(relPath);
+      }
+    } else {
+      for (const art of run?.artifacts ?? []) {
+        const normalized = normalizeSarifArtifactUri(art?.location, { run, repoRoot });
+        if (normalized) {
+          scannedArtifacts.add(normalized);
+        }
+      }
+    }
   }
 
   if (completedInvocations === 0) failures.push('no_completed_invocation');

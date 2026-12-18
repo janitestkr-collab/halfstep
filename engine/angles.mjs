@@ -1,8 +1,8 @@
 // Defender formation depth proxy, time-at-risk bins, pixel-angle candidate,
 // and paired middle-dip analysis (§5.2).
 
-import { buildPossessionIntervals, normalizeWeaponId } from './possession.mjs';
-import { adjustElapsedForPauses, extractPlayerWeaponContacts, summarizeFirstContacts } from './contact.mjs';
+import { buildPossessionIntervals, createSubjectMatcher, normalizeWeaponId } from './possession.mjs';
+import { adjustElapsedForPauses, extractPlayerWeaponContacts, medianOf, summarizeFirstContacts } from './contact.mjs';
 import { pointToCell, pointInPolygon } from './incidence.mjs';
 
 function isInBoundsCm(pt, bounds) {
@@ -371,11 +371,7 @@ export function summarizeAngleWindows(params) {
     Array.isArray(params.locationPolygonMm) && params.locationPolygonMm.length >= 3
       ? params.locationPolygonMm.map(([x, y]) => [x / 10, y / 10])
       : null;
-  const playerSet = Array.isArray(params.players) && params.players.length > 0 ? new Set(params.players) : null;
-  const agentSet =
-    Array.isArray(params.agents) && params.agents.length > 0
-      ? new Set(params.agents.map((a) => String(a).toLowerCase()))
-      : null;
+  const subjectMatches = createSubjectMatcher(params.players, params.agents);
   const weaponScope = params.weaponScope ?? 'barrier';
   const hasLocationFilter = Boolean(params.locationCell || locationPolygonCm);
 
@@ -419,8 +415,7 @@ export function summarizeAngleWindows(params) {
       if (side && actor.side !== side) continue;
       if (params.teamId && actor.team !== params.teamId) continue;
       if (params.excludeTeamId && actor.team === params.excludeTeamId) continue;
-      if (playerSet && !playerSet.has(actor.id)) continue;
-      if (agentSet && !agentSet.has(String(actor.agent).toLowerCase())) continue;
+      if (!subjectMatches(actor)) continue;
       let entry = intervalsByPlayer.get(iv.playerId);
       if (!entry) {
         entry = { playerId: iv.playerId, actor, spans: [] };
@@ -592,13 +587,6 @@ export function summarizeAngleWindows(params) {
       }
     }
   }
-
-  const medianOf = (arr) => {
-    if (arr.length === 0) return null;
-    const s = arr.slice().sort((a, b) => a - b);
-    const m = s.length >> 1;
-    return s.length % 2 === 1 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
-  };
 
   const windows = TIME_BINS.map((b) => ({
     bin: b.id,

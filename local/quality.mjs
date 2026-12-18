@@ -235,8 +235,7 @@ export function evaluateCastQuality(input) {
     if (!Number.isFinite(offsetMs)) return false;
     const tSample = cast.tMs + offsetMs;
     if (cast.roundStartMs != null && tSample < cast.roundStartMs) return false;
-    if (cast.roundEndMs != null && tSample > cast.roundEndMs) return false;
-    return true;
+    return cast.roundEndMs == null || tSample <= cast.roundEndMs;
   };
 
   if (rawFlag === 'ok') {

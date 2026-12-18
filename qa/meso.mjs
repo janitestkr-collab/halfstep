@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { withChromePage } from './macro.mjs';
+import { assertNoPageErrors, withChromePage } from './macro.mjs';
 
 export async function runMesoQa() {
   const t0 = Date.now();
@@ -81,10 +81,7 @@ export async function runMesoQa() {
     assert.equal(speedActive, 'true');
 
     // Assert zero console/page/HTTP/external errors
-    assert.deepEqual(page.errors.console, [], `Console errors: ${page.errors.console.join('; ')}`);
-    assert.deepEqual(page.errors.page, [], `Page errors: ${page.errors.page.join('; ')}`);
-    assert.deepEqual(page.errors.http, [], `HTTP errors: ${page.errors.http.join('; ')}`);
-    assert.deepEqual(page.errors.external, [], `External network calls: ${page.errors.external.join('; ')}`);
+    assertNoPageErrors(page);
 
     console.log(JSON.stringify({
       tier: 'meso',

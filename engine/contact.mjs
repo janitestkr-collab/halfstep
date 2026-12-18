@@ -9,6 +9,18 @@ export const REENGAGE_SAME_POS_CM = 150; // 1.5 m
 export const REPOSITION_MIN_CM = 500; // 5 m
 
 /**
+ * Compute integer-rounded median of a numeric array, or null when empty.
+ * @param {number[]} arr
+ * @returns {number | null}
+ */
+export function medianOf(arr) {
+  if (arr.length === 0) return null;
+  const s = arr.slice().sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 === 1 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
+}
+
+/**
  * Assign a signed elapsed ms timestamp to its half-open time bin (§5.2):
  * [0, 20000) -> '0-20', [20000, 40000) -> '20-40', [40000, end) -> '40+'.
  * Pre-round (< 0) -> 'prep'.
@@ -207,8 +219,7 @@ export function summarizeFirstContacts(params) {
       if (!iv.opening) return false;
       const actor = (r.actors ?? []).find((a) => a.id === iv.playerId);
       if (!actor || actor.team !== teamId) return false;
-      if (side && actor.side !== side) return false;
-      return true;
+      return !side || actor.side === side;
     });
 
     for (const iv of openingIntervals) {
@@ -240,13 +251,6 @@ export function summarizeFirstContacts(params) {
       }
     }
   }
-
-  const medianOf = (arr) => {
-    if (arr.length === 0) return null;
-    const s = arr.slice().sort((a, b) => a - b);
-    const m = s.length >> 1;
-    return s.length % 2 === 1 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
-  };
 
   return {
     openingHolders,

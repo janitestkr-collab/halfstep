@@ -170,7 +170,7 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
       let stderrBuf = '';
       proc.stderr.on('data', (chunk) => {
         stderrBuf += chunk.toString('utf8');
-        const m = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        const m = stderrBuf.match(/DevTools listening on (ws:\/\/\S+)/);
         if (m) {
           clearTimeout(timeout);
           resolve(m[1]);
@@ -312,6 +312,13 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
   }
 }
 
+export function assertNoPageErrors(page) {
+  assert.deepEqual(page.errors.console, [], `Console errors: ${page.errors.console.join('; ')}`);
+  assert.deepEqual(page.errors.page, [], `Page errors: ${page.errors.page.join('; ')}`);
+  assert.deepEqual(page.errors.http, [], `HTTP errors: ${page.errors.http.join('; ')}`);
+  assert.deepEqual(page.errors.external, [], `External network calls: ${page.errors.external.join('; ')}`);
+}
+
 export async function runMacroQa() {
   const t0 = Date.now();
   const shots = [];
@@ -427,10 +434,7 @@ export async function runMacroQa() {
     shots.push(await page.screenshot('mobile_390.png'));
 
     // Assert zero console/page/HTTP/external errors
-    assert.deepEqual(page.errors.console, [], `Console errors: ${page.errors.console.join('; ')}`);
-    assert.deepEqual(page.errors.page, [], `Page errors: ${page.errors.page.join('; ')}`);
-    assert.deepEqual(page.errors.http, [], `HTTP errors: ${page.errors.http.join('; ')}`);
-    assert.deepEqual(page.errors.external, [], `External network calls: ${page.errors.external.join('; ')}`);
+    assertNoPageErrors(page);
 
     console.log(JSON.stringify({
       tier: 'macro',

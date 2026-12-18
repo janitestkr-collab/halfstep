@@ -3,7 +3,7 @@
  * Strict textContent usage everywhere (zero innerHTML with dynamic data).
  */
 
-import { formatElapsedMs, indexRoundSamples } from './cursor.mjs';
+import { formatElapsedMs } from './cursor.mjs';
 import { renderPrintBrief } from './brief.mjs';
 
 function el(tag, className, text) {
@@ -704,7 +704,7 @@ export function createControls({
       leadInput.step = '500';
       leadInput.value = String(state.query.leadMs);
       leadInput.addEventListener('change', () => {
-        store.updateQuery({ leadMs: Number(leadInput.value) });
+        void store.updateQuery({ leadMs: Number(leadInput.value) });
       });
       leadWrap.append(leadLabel, leadInput);
       body.append(leadWrap);
@@ -965,40 +965,40 @@ export function createControls({
     dom.fTeam.addEventListener('change', () => store.updateQuery({ team: dom.fTeam.value }));
     if (dom.fLeague) {
       dom.fLeague.addEventListener('change', () => {
-        store.updateQuery({ leagues: dom.fLeague.value ? [dom.fLeague.value] : [] });
+        void store.updateQuery({ leagues: dom.fLeague.value ? [dom.fLeague.value] : [] });
       });
     }
     dom.fMap.addEventListener('change', () => {
-      store.updateQuery({ map: dom.fMap.value });
+      void store.updateQuery({ map: dom.fMap.value });
       camera.fit();
       canvasApi.invalidateBase();
     });
     dom.fOpponent.addEventListener('change', () => {
-      store.updateQuery({ opponents: dom.fOpponent.value ? [dom.fOpponent.value] : [] });
+      void store.updateQuery({ opponents: dom.fOpponent.value ? [dom.fOpponent.value] : [] });
     });
     dom.fPatch.addEventListener('change', () => {
-      store.updateQuery({ patches: dom.fPatch.value ? [dom.fPatch.value] : [] });
+      void store.updateQuery({ patches: dom.fPatch.value ? [dom.fPatch.value] : [] });
     });
     dom.fSide.addEventListener('change', () => {
-      store.updateQuery({ sides: [dom.fSide.value] });
+      void store.updateQuery({ sides: [dom.fSide.value] });
     });
     dom.fPlayer.addEventListener('change', () => {
-      store.updateQuery({ players: dom.fPlayer.value ? [dom.fPlayer.value] : [] });
+      void store.updateQuery({ players: dom.fPlayer.value ? [dom.fPlayer.value] : [] });
     });
     dom.fAgent.addEventListener('change', () => {
-      store.updateQuery({ agents: dom.fAgent.value ? [dom.fAgent.value] : [] });
+      void store.updateQuery({ agents: dom.fAgent.value ? [dom.fAgent.value] : [] });
     });
     dom.fWeapon.addEventListener('change', () => {
-      store.updateQuery({ weapons: dom.fWeapon.value ? [dom.fWeapon.value] : [] });
+      void store.updateQuery({ weapons: dom.fWeapon.value ? [dom.fWeapon.value] : [] });
     });
     dom.fWeaponScope.addEventListener('change', () => {
-      store.updateQuery({ weaponScope: dom.fWeaponScope.value });
+      void store.updateQuery({ weaponScope: dom.fWeaponScope.value });
     });
     dom.fAbility.addEventListener('change', () => {
-      store.updateQuery({ abilities: dom.fAbility.value ? [dom.fAbility.value] : [] });
+      void store.updateQuery({ abilities: dom.fAbility.value ? [dom.fAbility.value] : [] });
     });
     dom.fSamePlayer.addEventListener('change', () => {
-      store.updateQuery({ samePlayer: dom.fSamePlayer.checked });
+      void store.updateQuery({ samePlayer: dom.fSamePlayer.checked });
     });
     dom.fObservedOnly.addEventListener('change', () => {
       store.setLocalUi({ observedOnly: dom.fObservedOnly.checked }, 'observed-only');

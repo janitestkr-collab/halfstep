@@ -275,6 +275,7 @@ function findGamePlayer(gameState, playerId) {
  * @param {string} playerId
  * @param {string} itemId
  * @param {'drop' | 'pickup'} kind
+ * @param {any} [restoreItem]
  */
 function applyInventoryTransition(gameState, playerId, itemId, kind, restoreItem = null) {
   const found = findGamePlayer(gameState, playerId);

@@ -393,6 +393,7 @@ export function saveManifest(cacheDir, manifest) {
  * @param {string} seriesId
  * @param {string} inputSha256
  * @param {string | null} supplementSha256
+ * @param {string | null} [metadataSha256]
  */
 export function isShardFresh(cacheDir, manifest, seriesId, inputSha256, supplementSha256, metadataSha256 = null) {
   const entry = manifest.entries[seriesId];
@@ -401,8 +402,7 @@ export function isShardFresh(cacheDir, manifest, seriesId, inputSha256, suppleme
   if ((entry.supplementSha256 ?? null) !== (supplementSha256 ?? null)) return false;
   if (metadataSha256 !== null && (entry.metadataSha256 ?? null) !== metadataSha256) return false;
   const shardPath = path.join(cacheDir, 'shards', `${seriesId}.hstep.zst`);
-  if (!fs.existsSync(shardPath)) return false;
-  return true;
+  return fs.existsSync(shardPath);
 }
 
 /**

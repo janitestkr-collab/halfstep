@@ -8,6 +8,24 @@ export const RECOVERY_MAX_MS = 2000;
 export const RECOVERY_MAX_CM = 300; // 3 m
 
 /**
+ * Build an actor predicate matching optional player ID and agent filters.
+ * @param {string[] | null | undefined} players
+ * @param {string[] | null | undefined} agents
+ * @returns {(actor: { id: string, agent?: string }) => boolean}
+ */
+export function createSubjectMatcher(players, agents) {
+  const playerSet = Array.isArray(players) && players.length > 0 ? new Set(players) : null;
+  const agentSet =
+    Array.isArray(agents) && agents.length > 0
+      ? new Set(agents.map((a) => String(a).toLowerCase()))
+      : null;
+  return (actor) => {
+    if (playerSet && !playerSet.has(actor.id)) return false;
+    return !agentSet || agentSet.has(String(actor.agent).toLowerCase());
+  };
+}
+
+/**
  * Normalize a weapon ID (exact match only — NEVER infer Operator from tour-de-force!).
  * @param {string | null | undefined} id
  */
@@ -255,16 +273,7 @@ export function summarizeWeaponPossession(params) {
   const { rounds, teamId, side, weaponId } = params;
   const target = normalizeWeaponId(weaponId);
   const isOpThreshold = target === 'operator';
-  const playerSet = Array.isArray(params.players) && params.players.length > 0 ? new Set(params.players) : null;
-  const agentSet =
-    Array.isArray(params.agents) && params.agents.length > 0
-      ? new Set(params.agents.map((a) => String(a).toLowerCase()))
-      : null;
-  const subjectMatches = (a) => {
-    if (playerSet && !playerSet.has(a.id)) return false;
-    if (agentSet && !agentSet.has(String(a.agent).toLowerCase())) return false;
-    return true;
-  };
+  const subjectMatches = createSubjectMatcher(params.players, params.agents);
 
   let eligibleTeamRounds = 0;
   let observedTeamRounds = 0;

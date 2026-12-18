@@ -97,6 +97,8 @@ test('Playback cursor supports Skip gaps, reduced-motion discrete step, and elap
   cursor.play(); // under reduced motion, steps to next beat without continuous autoplay
   assert.equal(cursor.getState().playing, false);
   assert.ok(cursor.getState().currentMs > 0);
+  assert.ok(ticks.length > 0);
+  assert.equal(ticks[ticks.length - 1].playing, false);
 
   assert.equal(formatElapsedMs(0), '0:00');
   assert.equal(formatElapsedMs(12400), '+12.4 s');

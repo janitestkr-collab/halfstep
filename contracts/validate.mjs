@@ -122,8 +122,7 @@ function segmentsIntersect(a, b, c, d) {
   if (d1 === 0 && onSegment(c, a, d)) return true;
   if (d2 === 0 && onSegment(c, b, d)) return true;
   if (d3 === 0 && onSegment(a, c, b)) return true;
-  if (d4 === 0 && onSegment(a, d, b)) return true;
-  return false;
+  return d4 === 0 && onSegment(a, d, b);
 }
 
 /**

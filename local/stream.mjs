@@ -137,8 +137,6 @@ export async function streamZstdJsonl(filePath, onLine, opts = {}) {
     // Flush final line without trailing newline
     if (pendingBytes > 0) {
       const lineBuf = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
-      pendingChunks = [];
-      pendingBytes = 0;
       await emitLineBuf(lineBuf);
     }
   } finally {

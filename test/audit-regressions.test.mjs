@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,7 +18,7 @@ import { checkLicense } from '../local/expiry.mjs';
 import { SHARD_FORMAT_VERSION, compactSeriesPayload, loadManifest } from '../local/compact.mjs';
 import { ingestSeriesBatch } from '../local/cli.mjs';
 import { loadIndexes } from '../local/indexes.mjs';
-import { SeriesReducer, mergeSeriesState, projectSeriesState } from '../local/reducer.mjs';
+import { mergeSeriesState, projectSeriesState } from '../local/reducer.mjs';
 import { evaluateCastQuality, inferGameSampling } from '../local/quality.mjs';
 import { createLocalServer } from '../local/serve.mjs';
 import { executeViewQuery } from '../engine/query.mjs';
@@ -36,31 +35,21 @@ import { computeCellRectCm, computeValidatedCastFan } from '../web/canvas.mjs';
 import { createAccessController } from '../web/access.mjs';
 import { verifySarifObject } from '../tools/verify-sarif.mjs';
 import { buildQuarryFixture } from './fixtures.test.mjs';
+import {
+  httpRequest,
+  initSyntheticStarterDirs,
+  startSyntheticLoopback,
+  writeSyntheticStarterFiles
+} from './helpers/synthetic-starter.mjs';
 
-function makeCsv(cols, rows) {
-  return [cols.join(','), ...rows.map((r) => r.join(','))].join('\n') + '\n';
-}
-
-function httpRequest(opts, bodyStr = null) {
-  return new Promise((resolve, reject) => {
-    const req = http.request(opts, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = null;
-        }
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
-      });
-    });
-    req.on('error', reject);
-    if (bodyStr) req.write(bodyStr);
-    req.end();
+function runVerifySarifCli(tmpDir, sarifObj, filename, extraArgs = []) {
+  const sarifPath = path.join(tmpDir, filename);
+  fs.writeFileSync(sarifPath, JSON.stringify(sarifObj));
+  const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath, ...extraArgs], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8'
   });
+  return { status: cli.status, out: JSON.parse(cli.stdout) };
 }
 
 function createTempSyntheticStarter({
@@ -72,14 +61,10 @@ function createTempSyntheticStarter({
   dropInverseNoFreezeFullState = false,
   roundsCount = 2
 } = {}) {
-  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-audit-reg-'));
-  const dataDir = path.join(baseDir, 'starter');
-  const cacheDir = path.join(baseDir, 'cache');
-
-  fs.mkdirSync(path.join(dataDir, 'val'), { recursive: true });
-  fs.mkdirSync(path.join(dataDir, 'val-ability-supplements'), { recursive: true });
-  fs.mkdirSync(path.join(dataDir, 'meta'), { recursive: true });
-  fs.writeFileSync(path.join(dataDir, 'LICENSE.md'), 'Synthetic audit regression license.\n', 'utf8');
+  const { baseDir, dataDir, cacheDir } = initSyntheticStarterDirs(
+    'halfstep-audit-reg-',
+    'Synthetic audit regression license.\n'
+  );
 
   const seriesId = 'syn9901';
   const gameId = 'game-reg-1';
@@ -360,79 +345,18 @@ function createTempSyntheticStarter({
 
   pushEnv('2026-12-01T10:09:40.000Z', [{ id: 'ev-end', type: 'grid-ended-feed', includesFullState: true }]);
 
-  const eventsFile = `val/events_${seriesId}_grid.jsonl.zst`;
-  const suppFile = `val-ability-supplements/${seriesId}.jsonl.zst`;
-  fs.writeFileSync(
-    path.join(dataDir, ...eventsFile.split('/')),
-    zlib.zstdCompressSync(Buffer.from(envelopes.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8'))
-  );
-  fs.writeFileSync(
-    path.join(dataDir, ...suppFile.split('/')),
-    zlib.zstdCompressSync(Buffer.from(supplements.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf8'))
-  );
+  const { eventsPath } = writeSyntheticStarterFiles({
+    dataDir,
+    seriesId,
+    gameId,
+    mapName,
+    patchStr,
+    eventName,
+    envelopes,
+    supplements
+  });
 
-  fs.writeFileSync(
-    path.join(dataDir, 'val', 'series.csv'),
-    makeCsv(
-      ['series_id', 'event', 'stage', 'scheduled_start', 'teams', 'file', 'ability_supplement'],
-      [[seriesId, eventName, 'Groups', '2026-12-01T10:00:00Z', 'SynAlpha vs SynBeta', eventsFile, suppFile]]
-    )
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'games.csv'),
-    makeCsv(
-      [
-        'title', 'series_id', 'game_id', 'game_number', 'map', 'patch', 'started_at', 'finished',
-        'winner_team_id', 'team1_id', 'team1_name', 'team1_side', 'team1_score',
-        'team2_id', 'team2_name', 'team2_side', 'team2_score', 'session', 'session_valid'
-      ],
-      [[
-        'val', seriesId, gameId, '1', mapName, patchStr, '2026-12-01T10:00:01Z', 'True',
-        'syn-team-a', 'syn-team-a', 'SynAlpha', 'defender', '1',
-        'syn-team-b', 'SynBeta', 'attacker', '1', '1', 'True'
-      ]]
-    )
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'rosters.csv'),
-    makeCsv(
-      [
-        'title', 'series_id', 'game_id', 'game_number', 'team_id', 'team_name', 'side',
-        'player_id', 'player_name', 'character_id', 'character_name', 'participation_status', 'session'
-      ],
-      [['val', seriesId, gameId, '1', 'syn-team-a', 'SynAlpha', 'defender', 'pa1', 'Alpha1', 'vyse', 'Vyse', 'active', '1']]
-    )
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'teams.csv'),
-    makeCsv(
-      ['title', 'team_id', 'name', 'other_names', 'series_count', 'events', 'first_seen', 'last_seen'],
-      [
-        ['val', 'syn-team-a', 'SynAlpha', '', '1', eventName, '2026-12-01', '2026-12-01'],
-        ['val', 'syn-team-b', 'SynBeta', '', '1', eventName, '2026-12-01', '2026-12-01']
-      ]
-    )
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'players.csv'),
-    makeCsv(
-      ['title', 'player_id', 'name', 'other_names', 'latest_team_id', 'latest_team_name', 'series_count'],
-      [['val', 'pa1', 'Alpha1', '', 'syn-team-a', 'SynAlpha', '1']]
-    )
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'characters.csv'),
-    makeCsv(['title', 'character_id', 'name', 'games_played'], [['val', 'vyse', 'Vyse', '1']])
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'meta', 'tournaments.csv'),
-    makeCsv(
-      ['title', 'tournament_id', 'tournament_name', 'event', 'stage', 'series_count', 'first_scheduled', 'last_scheduled'],
-      [['val', 't1', eventName, eventName, 'Groups', '1', '2026-12-01', '2026-12-01']]
-    )
-  );
-
-  return { baseDir, dataDir, cacheDir, eventsPath: path.join(dataDir, ...eventsFile.split('/')) };
+  return { baseDir, dataDir, cacheDir, eventsPath };
 }
 
 test('P0-1: fail-closed expiry rejects missing/unknown/conflicting deadlines and purges all client state on 403 EXPIRED', async () => {
@@ -472,20 +396,15 @@ test('P0-1: fail-closed expiry rejects missing/unknown/conflicting deadlines and
     assert.equal(earliest.expiresAt, '2027-01-10T00:00:00.000Z');
 
     // 4. Live loopback expiry purges view, activeReplay, compareReplay, catalog completely
-    const indexes = loadIndexes(dataDir);
-    await ingestSeriesBatch({ dataDir, cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
     let mockNow = Date.parse('2026-12-20T00:00:00Z');
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2026-12-21T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
+    const started = await startSyntheticLoopback({
       dataDir,
       cacheDir,
+      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2026-12-21T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
       nowFn: () => mockNow
     });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    await adapter.init();
+    srv = started.srv;
+    const { adapter } = started;
     const store = createWorkbenchState(adapter);
     const okView = await store.refresh('boot');
     assert.ok(okView);
@@ -605,19 +524,9 @@ test('P0-2: compactSeriesPayload and full local shard round-trip preserve exact 
   const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter({ extraLiveSnapshot: true });
   let srv = null;
   try {
-    const indexes = loadIndexes(dataDir);
-    await ingestSeriesBatch({ dataDir, cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir,
-      cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    await adapter.init();
+    const started = await startSyntheticLoopback({ dataDir, cacheDir });
+    srv = started.srv;
+    const { adapter } = started;
     const view = await adapter.queryView({
       ...adapter.initialQuery,
       layer: 'hold',
@@ -731,19 +640,9 @@ test('P1-3: preserves real event/region/year leagues (no EMEA->NA collapse) and 
   const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter({ eventName: 'Game Changers EMEA 2025' });
   let srv = null;
   try {
-    const indexes = loadIndexes(dataDir);
-    await ingestSeriesBatch({ dataDir, cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir,
-      cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    const session = await adapter.init();
+    const started = await startSyntheticLoopback({ dataDir, cacheDir });
+    srv = started.srv;
+    const { session } = started;
     assert.deepEqual(session.initialQuery.leagues, ['Game Changers EMEA 2025']);
     assert.ok(session.catalog.leagues.some((l) => l.id === 'Game Changers EMEA 2025'));
 
@@ -825,19 +724,9 @@ test('P1-4: enforces spatial_disabled_oob_gt_2pct on marks & replay, and rejects
   const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter({ firstCastOob: true });
   let srv = null;
   try {
-    const indexes = loadIndexes(dataDir);
-    await ingestSeriesBatch({ dataDir, cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir,
-      cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    await adapter.init();
+    const started = await startSyntheticLoopback({ dataDir, cacheDir });
+    srv = started.srv;
+    const { port, nonce, adapter } = started;
     const view = await adapter.queryView(adapter.initialQuery, 1);
     assert.equal(view.marks.length, 0, 'OOB >2% game must emit 0 spatial marks');
     assert.ok(view.exclusions.some((e) => e.reason === 'spatial_disabled_oob_gt_2pct'));
@@ -974,18 +863,9 @@ test('P1-7: corrupt forced re-ingest quarantines stale manifest entry and marks 
     assert.equal(manifest.scope, 'partial');
     assert.equal(Object.keys(manifest.entries).length, 0);
 
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir: setup.dataDir,
-      cacheDir: setup.cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    const session = await adapter.init();
-    assert.equal(session.scope, 'partial');
+    const started = await startSyntheticLoopback({ dataDir: setup.dataDir, cacheDir: setup.cacheDir, ingest: false });
+    srv = started.srv;
+    assert.equal(started.session.scope, 'partial');
   } finally {
     if (srv) await srv.close();
     fs.rmSync(setup.baseDir, { recursive: true, force: true });
@@ -1021,20 +901,9 @@ test('P1-8: common bounds.min cell origin, real >=3-round local footprint, and v
   const setup = createTempSyntheticStarter({ roundsCount: 3 });
   let srv = null;
   try {
-    const indexes = loadIndexes(setup.dataDir);
-    await ingestSeriesBatch({ dataDir: setup.dataDir, cacheDir: setup.cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir: setup.dataDir,
-      cacheDir: setup.cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    await adapter.init();
-    const fp = adapter.getEmpiricalFootprint('quarry');
+    const started = await startSyntheticLoopback({ dataDir: setup.dataDir, cacheDir: setup.cacheDir });
+    srv = started.srv;
+    const fp = started.adapter.getEmpiricalFootprint('quarry');
     assert.ok(fp.length > 0, 'Local session must return >=3-round empirical movement footprint bins');
     assert.ok(fp.every((b) => b.rounds >= 3));
   } finally {
@@ -1764,17 +1633,9 @@ test('R2 P1-3: changing series.csv event forces re-ingest with force=false and u
     const digest2 = loadManifest(cacheDir).corpusDigest;
     assert.notEqual(digest2, digest1, 'corpusDigest must change when series metadata changes');
 
-    srv = createLocalServer({
-      host: '127.0.0.1',
-      port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
-      dataDir,
-      cacheDir,
-      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
-    });
-    const { port, nonce } = await srv.listen();
-    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
-    await adapter.init();
+    const started = await startSyntheticLoopback({ dataDir, cacheDir, ingest: false });
+    srv = started.srv;
+    const { adapter } = started;
     assert.deepEqual(adapter.initialQuery.leagues, ['VCT Pacific 2026']);
     assert.equal(adapter.corpusDigest, digest2);
   } finally {
@@ -1874,15 +1735,7 @@ test('R3 P2-5: verify-sarif requires real on-disk .mjs files inside repo root an
   const emptyRoot = path.join(tmpDir, 'empty-root');
   fs.mkdirSync(emptyRoot, { recursive: true });
   try {
-    const runVerifyCli = (sarifObj, filename, extraArgs = []) => {
-      const sarifPath = path.join(tmpDir, filename);
-      fs.writeFileSync(sarifPath, JSON.stringify(sarifObj));
-      const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath, ...extraArgs], {
-        cwd: REPO_ROOT,
-        encoding: 'utf8'
-      });
-      return { status: cli.status, out: JSON.parse(cli.stdout) };
-    };
+    const runVerifyCli = (sarifObj, filename, extraArgs = []) => runVerifySarifCli(tmpDir, sarifObj, filename, extraArgs);
 
     // (a) R3 counterexample 1: non-existent files under valid scope prefixes -> HOLD, exit 1
     const missingRes = runVerifyCli(
@@ -2056,15 +1909,7 @@ test('R3 P1-B: README accurately distinguishes startup rejection vs runtime expi
 test('R4 P2-5: verify-sarif preserves absolute file:/// root semantics and rejects filesystem-root URIs and bases outside repoRoot', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-sarif-r4-'));
   try {
-    const runVerifyCli = (sarifObj, filename) => {
-      const sarifPath = path.join(tmpDir, filename);
-      fs.writeFileSync(sarifPath, JSON.stringify(sarifObj));
-      const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath], {
-        cwd: REPO_ROOT,
-        encoding: 'utf8'
-      });
-      return { status: cli.status, out: JSON.parse(cli.stdout) };
-    };
+    const runVerifyCli = (sarifObj, filename) => runVerifySarifCli(tmpDir, sarifObj, filename);
 
     // 1. R4 counterexample 1: direct absolute file:/// URIs at filesystem root -> 0 scanned, HOLD, exit 1
     const directRootRes = runVerifyCli(
@@ -2170,6 +2015,80 @@ test('R4 P2-5: verify-sarif preserves absolute file:/// root semantics and rejec
     assert.equal(validFileUrlRes.out.status, 'PASS');
     assert.equal(validFileUrlRes.out.scannedArtifactCount, 3);
     assert.deepEqual(validFileUrlRes.out.failures, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Real QDJS SARIF compatibility: accepts clean omitted-artifacts QDJS run with VCS provenance and rejects empty root or artifacts: []', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-sarif-qdjs-'));
+  const emptyRoot = path.join(tmpDir, 'empty-root');
+  fs.mkdirSync(emptyRoot, { recursive: true });
+  try {
+    const makeQdjsSarif = (overrides = {}) => ({
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: { name: 'QDJS', fullName: 'Qodana for JS', version: '252.28463', rules: [] },
+            extensions: [
+              {
+                name: 'JavaScript',
+                rules: [
+                  { id: 'TrivialIfJS', defaultConfiguration: { enabled: true } },
+                  { id: 'DisabledRule', defaultConfiguration: { enabled: false } }
+                ]
+              }
+            ]
+          },
+          invocations: [{ executionSuccessful: true, exitCode: 0 }],
+          versionControlProvenance: [{ revisionId: '0cfb09b000000000000000000000000000000000', branch: 'main' }],
+          properties: { configProfile: 'recommended' },
+          results: [],
+          ...overrides
+        }
+      ]
+    });
+
+    // 1. Clean real QDJS run against REPO_ROOT -> PASS and discovers real engine/, local/, web/ .mjs files
+    const passRes = runVerifySarifCli(tmpDir, makeQdjsSarif(), 'qdjs-clean.sarif.json');
+    assert.equal(passRes.status, 0);
+    assert.equal(passRes.out.status, 'PASS');
+    assert.equal(passRes.out.enabledRules, 1);
+    assert.equal(passRes.out.totalResults, 0);
+    assert.ok(passRes.out.scannedArtifactCount >= 3);
+    assert.deepEqual(passRes.out.failures, []);
+
+    // 2. Same clean QDJS run against empty --root fails because engine/, local/, web/ .mjs files are absent
+    const emptyRootRes = runVerifySarifCli(tmpDir, makeQdjsSarif(), 'qdjs-empty-root.sarif.json', ['--root', emptyRoot]);
+    assert.equal(emptyRootRes.status, 1);
+    assert.equal(emptyRootRes.out.status, 'HOLD');
+    assert.equal(emptyRootRes.out.scannedArtifactCount, 0);
+    assert.ok(emptyRootRes.out.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(emptyRootRes.out.failures.includes('missing_expected_scope_local/'));
+    assert.ok(emptyRootRes.out.failures.includes('missing_expected_scope_web/'));
+
+    // 3. Explicit empty artifacts: [] on QDJS is NOT omitted -> HOLD
+    const emptyArtifactsRes = runVerifySarifCli(tmpDir, makeQdjsSarif({ artifacts: [] }), 'qdjs-empty-artifacts.sarif.json');
+    assert.equal(emptyArtifactsRes.status, 1);
+    assert.equal(emptyArtifactsRes.out.status, 'HOLD');
+    assert.ok(emptyArtifactsRes.out.failures.includes('zero_scanned_artifacts'));
+
+    // 4. Missing versionControlProvenance -> HOLD
+    const noProvRes = runVerifySarifCli(tmpDir, makeQdjsSarif({ versionControlProvenance: [] }), 'qdjs-no-vcs.sarif.json');
+    assert.equal(noProvRes.status, 1);
+    assert.equal(noProvRes.out.status, 'HOLD');
+    assert.ok(noProvRes.out.failures.includes('zero_scanned_artifacts'));
+
+    // 5. Nonzero findings -> HOLD
+    const withFindingRes = runVerifySarifCli(
+      tmpDir,
+      makeQdjsSarif({ results: [{ ruleId: 'TrivialIfJS', message: { text: 'finding' } }] }),
+      'qdjs-finding.sarif.json'
+    );
+    assert.equal(withFindingRes.status, 1);
+    assert.equal(withFindingRes.out.status, 'HOLD');
+    assert.ok(withFindingRes.out.failures.includes('nonzero_findings_1'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

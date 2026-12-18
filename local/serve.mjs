@@ -768,7 +768,7 @@ export function createLocalServer(opts = {}) {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(opts.port ?? 4173, host, () => {
-          server.removeListener('error', reject);
+          server.off('error', reject);
           resolve();
         });
       });

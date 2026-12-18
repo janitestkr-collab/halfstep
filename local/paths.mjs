@@ -26,7 +26,7 @@ export const ALLOWED_STARTER_PATTERNS = {
  */
 function normalizeForCompare(p) {
   const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return path.sep === '\\' ? resolved.toLowerCase() : resolved;
 }
 
 /**
