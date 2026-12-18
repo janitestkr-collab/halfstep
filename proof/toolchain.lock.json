@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "project": "halfstep",
+  "os": "Windows 11 x64",
+  "nodeVersion": "v24.18.0",
+  "isolation": {
+    "STL_DATA_DIR": "",
+    "HALFSTEP_CACHE_DIR": "",
+    "shareAnonymousStatistics": false,
+    "scope": "source + synthetic fiction only (zero licensed GRID data)"
+  },
+  "installedJetBrainsTools": [
+    {
+      "tool": "JetBrains Junie CLI",
+      "version": "26.12.2 (4327.4)",
+      "launcherSha256": "00a45f0ef6b0045f714b177cee0b5f58a43a2336eb5dd05a86ff1708341acfcf",
+      "entitlement": "Hackathon 2-month complimentary All Products Pack + JetBrains AI Ultimate (non-renewing, $0)"
+    },
+    {
+      "tool": "JetBrains Air CLI",
+      "version": "3.2.0 (commit 5f7ac758088344773cb2d246d7a90d1002f9ff31)",
+      "binarySha256": "0168525f42764d2f278c88d3b2d7ecba4fd9891f15dc6132a4f9f9508be305a2",
+      "status": "installed and verified locally (--version / --help); code authoring executed via Junie CLI"
+    },
+    {
+      "tool": "JetBrains Qodana (GitHub Actions)",
+      "action": "JetBrains/qodana-action@v2025.2",
+      "linter": "jetbrains/qodana-js",
+      "config": "qodana.yaml",
+      "workflow": ".github/workflows/qodana.yml",
+      "sarifVerifier": "tools/verify-sarif.mjs"
+    }
+  ],
+  "sessions": [
+    {
+      "session": 1,
+      "tool": "JetBrains Junie CLI 26.12.2 (4327.4)",
+      "baseSha": "032ab2df295e1d5053ede637c40659789b7b1bef",
+      "workingDirectoryRelative": "../halfstep-wt-junie (isolated git worktree)",
+      "argvRedacted": [
+        "junie.bat",
+        "--auth",
+        "[REDACTED]",
+        "--project",
+        "<isolated-worktree>",
+        "--share-anonymous-statistics=false",
+        "--max-steps=25",
+        "--task",
+        "<proof/example.task.txt#session-1>"
+      ],
+      "taskSha256": "d7ebe4f3be419da66544165e7e75c1d409bb0ddaa64a264e63895c19ae4c6f1a",
+      "approvedScope": [
+        "engine/veto.mjs",
+        "test/veto.test.mjs"
+      ],
+      "startedUtc": "2026-12-18T18:06:14.3988595Z",
+      "endedUtc": "2026-12-18T18:10:03.3783241Z",
+      "durationSeconds": 229,
+      "exitStatus": 0,
+      "beforeTests": { "total": 74, "pass": 74, "fail": 0 },
+      "afterTests": { "total": 87, "pass": 87, "fail": 0 },
+      "humanReviewFinding": "Junie flagged in its Notes that rejecting picks + bans > matchN rejects unplayed perma-ban maps (matchN === 0, bans > 0). Triggered Session 2 domain correction."
+    },
+    {
+      "session": 2,
+      "tool": "JetBrains Junie CLI 26.12.2 (4327.4)",
+      "baseSha": "032ab2df295e1d5053ede637c40659789b7b1bef",
+      "resultSha": "c8a3fd292f0ac5b57d738d6ad6212493c664024e",
+      "acceptedDiffSha256": "ce3e3ad397196e7ec6a481cb588474be69c9a135a4bff20cfe31d8b412caf701",
+      "workingDirectoryRelative": "../halfstep-wt-junie (isolated git worktree)",
+      "argvRedacted": [
+        "junie.bat",
+        "--auth",
+        "[REDACTED]",
+        "--project",
+        "<isolated-worktree>",
+        "--disable-plan-mode",
+        "--share-anonymous-statistics=false",
+        "--max-steps=20",
+        "--task",
+        "<proof/example.task.txt#session-2>"
+      ],
+      "taskSha256": "347f59ed4dc0c9ec06cdbd058676c66d796cfae46ee760254f89a0116c74b7cc",
+      "approvedScope": [
+        "engine/veto.mjs",
+        "test/veto.test.mjs"
+      ],
+      "startedUtc": "2026-12-18T18:16:16.4973418Z",
+      "endedUtc": "2026-12-18T18:19:48.6125112Z",
+      "durationSeconds": 212,
+      "exitStatus": 0,
+      "testCommand": [
+        "node",
+        "--test"
+      ],
+      "beforeTests": { "total": 74, "pass": 74, "fail": 0 },
+      "afterTests": { "total": 89, "pass": 89, "fail": 0 },
+      "guardResult": "PASS (101 filesScanned, 0 violations)"
+    }
+  ]
+}
