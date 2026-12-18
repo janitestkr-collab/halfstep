@@ -1,0 +1,307 @@
+// External compact zstd shard storage, manifest journal, and bounded LRU (§9).
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  CONTRACT_VERSION,
+  ENGINE_VERSION,
+  QUALITY_RULES_VERSION,
+  REDUCER_VERSION,
+  computeCorpusDigest
+} from '../contracts/canonical.mjs';
+import { checkDiskBudget } from './paths.mjs';
+
+export const SHARD_FORMAT_VERSION = 1;
+const MANIFEST_FILENAME = 'manifest.json';
+
+/**
+ * Strip heavy all-player movement histories before writing a compact private shard (§9).
+ * Keeps round metadata, actors, barrier positions, casts, damages, kills, weaponEvents,
+ * precomputed weapon hold summaries, and beats.
+ *
+ * @param {any} reducedSeries
+ * @param {{ holdExtractor?: (round: any) => any }} [opts]
+ */
+export function compactSeriesPayload(reducedSeries, opts = {}) {
+  return {
+    v: SHARD_FORMAT_VERSION,
+    seriesId: reducedSeries.seriesId,
+    eventName: reducedSeries.eventName,
+    scheduledStart: reducedSeries.scheduledStart,
+    exclusions: reducedSeries.exclusions,
+    sessions: reducedSeries.sessions.map((sess) => ({
+      session: sess.session,
+      closeReason: sess.closeReason,
+      valid: sess.valid,
+      envelopes: sess.envelopes,
+      events: sess.events,
+      fullFlags: sess.fullFlags,
+      timestampReversals: sess.timestampReversals,
+      duplicateEnvelopes: sess.duplicateEnvelopes,
+      sequenceGaps: sess.sequenceGaps,
+      anomalies: sess.anomalies,
+      draftActions: sess.draftActions,
+      flags: sess.flags,
+      games: sess.games.map((g) => ({
+        gameId: g.gameId,
+        sequenceNumber: g.sequenceNumber,
+        map: g.map,
+        patch: g.patch,
+        bounds: g.bounds,
+        teams: g.teams,
+        sampling: g.sampling,
+        boundsGate: g.boundsGate,
+        flags: g.flags,
+        rounds: g.rounds.map((r) => ({
+          key: r.key,
+          seriesId: r.seriesId,
+          session: r.session,
+          gameId: r.gameId,
+          segmentId: r.segmentId,
+          attempt: r.attempt,
+          number: r.number,
+          map: r.map,
+          patch: r.patch,
+          bounds: r.bounds,
+          startMs: r.startMs,
+          endMs: r.endMs,
+          freezeStartUtcMs: r.freezeStartUtcMs,
+          freezeEndUtcMs: r.freezeEndUtcMs,
+          plantMs: r.plantMs,
+          endUtcMs: r.endUtcMs,
+          winnerTeamId: r.winnerTeamId,
+          mismatchRoundId: r.mismatchRoundId,
+          timestampReversals: r.timestampReversals,
+          livePauseIntervals: r.livePauseIntervals,
+          actors: r.actors,
+          casts: r.casts.map((c) => ({
+            eventId: c.eventId,
+            actorId: c.actorId,
+            teamId: c.teamId,
+            ability: c.ability,
+            occurredAt: c.occurredAt,
+            tMs: c.tMs,
+            ordinal: c.ordinal,
+            phase: c.phase,
+            gridPos: c.gridPos,
+            quality: {
+              q: c.quality.q,
+              pose: c.quality.pose,
+              rawPosCm: c.quality.rawPosCm,
+              rawView: c.quality.rawView,
+              rawVelCmS: c.quality.rawVelCmS,
+              hollow: c.quality.hollow,
+              outOfBounds: c.quality.outOfBounds,
+              eligibleForHardHotspot: c.quality.eligibleForHardHotspot,
+              eligibleForFitting: c.quality.eligibleForFitting,
+              reason: c.quality.reason
+            }
+          })),
+          damages: r.damages,
+          kills: r.kills,
+          weaponEvents: r.weaponEvents,
+          holdSummaries: opts.holdExtractor ? opts.holdExtractor(r) : null,
+          beats: r.beats,
+          flags: r.flags
+        }))
+      }))
+    }))
+  };
+}
+
+/**
+ * Load or initialize the external cache manifest.
+ * @param {string} cacheDir
+ */
+export function loadManifest(cacheDir) {
+  const manifestPath = path.join(cacheDir, MANIFEST_FILENAME);
+  if (!fs.existsSync(manifestPath)) {
+    return {
+      v: SHARD_FORMAT_VERSION,
+      contractVersion: CONTRACT_VERSION,
+      engineVersion: ENGINE_VERSION,
+      reducerVersion: REDUCER_VERSION,
+      qualityRulesVersion: QUALITY_RULES_VERSION,
+      scope: 'partial',
+      corpusDigest: null,
+      entries: {}
+    };
+  }
+  const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (
+    parsed.v !== SHARD_FORMAT_VERSION ||
+    parsed.contractVersion !== CONTRACT_VERSION ||
+    parsed.reducerVersion !== REDUCER_VERSION ||
+    parsed.qualityRulesVersion !== QUALITY_RULES_VERSION
+  ) {
+    // Version mismatch invalidates stale cached shards (§9)
+    return {
+      v: SHARD_FORMAT_VERSION,
+      contractVersion: CONTRACT_VERSION,
+      engineVersion: ENGINE_VERSION,
+      reducerVersion: REDUCER_VERSION,
+      qualityRulesVersion: QUALITY_RULES_VERSION,
+      scope: 'partial',
+      corpusDigest: null,
+      entries: {}
+    };
+  }
+  return parsed;
+}
+
+/**
+ * Atomically persist the cache manifest (write temp -> rename).
+ * @param {string} cacheDir
+ * @param {ReturnType<typeof loadManifest>} manifest
+ */
+export function saveManifest(cacheDir, manifest) {
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const orderedIds = Object.keys(manifest.entries).sort();
+  manifest.corpusDigest = computeCorpusDigest({
+    v: SHARD_FORMAT_VERSION,
+    contractVersion: CONTRACT_VERSION,
+    reducerVersion: REDUCER_VERSION,
+    qualityRulesVersion: QUALITY_RULES_VERSION,
+    inputs: orderedIds.map((id) => ({
+      seriesId: id,
+      inputSha256: manifest.entries[id].inputSha256,
+      supplementSha256: manifest.entries[id].supplementSha256
+    }))
+  });
+  const manifestPath = path.join(cacheDir, MANIFEST_FILENAME);
+  const tmpPath = `${manifestPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf8');
+  fs.renameSync(tmpPath, manifestPath);
+  return manifest;
+}
+
+/**
+ * Check whether an existing cached shard matches the input hashes and checksum.
+ * @param {string} cacheDir
+ * @param {ReturnType<typeof loadManifest>} manifest
+ * @param {string} seriesId
+ * @param {string} inputSha256
+ * @param {string | null} supplementSha256
+ */
+export function isShardFresh(cacheDir, manifest, seriesId, inputSha256, supplementSha256) {
+  const entry = manifest.entries[seriesId];
+  if (!entry) return false;
+  if (entry.inputSha256 !== inputSha256) return false;
+  if ((entry.supplementSha256 ?? null) !== (supplementSha256 ?? null)) return false;
+  const shardPath = path.join(cacheDir, 'shards', `${seriesId}.hstep.zst`);
+  if (!fs.existsSync(shardPath)) return false;
+  return true;
+}
+
+/**
+ * Compress and atomically write a compact series shard to the external cache.
+ * Enforces the disk budget floor and cache cap before writing (§9).
+ *
+ * @param {string} cacheDir
+ * @param {ReturnType<typeof loadManifest>} manifest
+ * @param {string} seriesId
+ * @param {any} compactPayload
+ * @param {{ inputSha256: string, supplementSha256: string | null }} meta
+ */
+export function writeCompactShard(cacheDir, manifest, seriesId, compactPayload, meta) {
+  const budget = checkDiskBudget(cacheDir);
+  if (!budget.ok) {
+    const err = new Error(`Disk budget exceeded (free ${budget.freeMiB} MiB, cache ${budget.usedCacheMiB} MiB)`);
+    err.code = 'BUDGET';
+    throw err;
+  }
+
+  const shardsDir = path.join(cacheDir, 'shards');
+  fs.mkdirSync(shardsDir, { recursive: true });
+
+  const jsonBuf = Buffer.from(JSON.stringify(compactPayload), 'utf8');
+  const compressed = zlib.zstdCompressSync(jsonBuf);
+  const shardSha256 = crypto.createHash('sha256').update(compressed).digest('hex');
+
+  const shardPath = path.join(shardsDir, `${seriesId}.hstep.zst`);
+  const tmpPath = `${shardPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, compressed);
+  fs.renameSync(tmpPath, shardPath);
+
+  const validGames = compactPayload.sessions.reduce(
+    (acc, s) => acc + (s.valid ? s.games.length : 0),
+    0
+  );
+  const retainedRounds = compactPayload.sessions.reduce(
+    (acc, s) => acc + (s.valid ? s.games.reduce((ga, g) => ga + g.rounds.length, 0) : 0),
+    0
+  );
+
+  manifest.entries[seriesId] = {
+    seriesId,
+    inputSha256: meta.inputSha256,
+    supplementSha256: meta.supplementSha256 ?? null,
+    shardSha256,
+    compressedBytes: compressed.length,
+    validGames,
+    retainedRounds,
+    updatedAt: new Date().toISOString()
+  };
+
+  return manifest.entries[seriesId];
+}
+
+/**
+ * Read and verify a compact zstd shard from external cache.
+ * @param {string} cacheDir
+ * @param {ReturnType<typeof loadManifest>} manifest
+ * @param {string} seriesId
+ */
+export function readCompactShard(cacheDir, manifest, seriesId) {
+  const entry = manifest.entries[seriesId];
+  if (!entry) return null;
+  const shardPath = path.join(cacheDir, 'shards', `${seriesId}.hstep.zst`);
+  if (!fs.existsSync(shardPath)) return null;
+  const compressed = fs.readFileSync(shardPath);
+  const actualSha = crypto.createHash('sha256').update(compressed).digest('hex');
+  if (entry.shardSha256 && actualSha !== entry.shardSha256) {
+    const err = new Error('Shard checksum mismatch');
+    err.code = 'CORRUPT';
+    throw err;
+  }
+  const raw = zlib.zstdDecompressSync(compressed);
+  return JSON.parse(raw.toString('utf8'));
+}
+
+/**
+ * Bounded in-memory LRU cache for replay payloads (default max 16 rounds / ~16 MiB).
+ */
+export class BoundedLru {
+  constructor(maxEntries = 16) {
+    this.maxEntries = maxEntries;
+    this.map = new Map();
+  }
+
+  get(key) {
+    if (!this.map.has(key)) return undefined;
+    const val = this.map.get(key);
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key, value) {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      this.map.delete(oldest);
+    }
+    this.map.set(key, value);
+  }
+
+  clear() {
+    this.map.clear();
+  }
+
+  get size() {
+    return this.map.size;
+  }
+}

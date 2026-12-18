@@ -1,0 +1,467 @@
+// Loopback-only local server with Host/Origin/Nonce/CSP/no-store/expiry guards (§8.2, §9).
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {
+  CONTRACT_VERSION,
+  canonicalStringify
+} from '../contracts/canonical.mjs';
+import {
+  makeErrorEnvelope,
+  validateQuery
+} from '../contracts/validate.mjs';
+import { executeViewQuery } from '../engine/query.mjs';
+import { checkLicense } from './expiry.mjs';
+import { BoundedLru, loadManifest, readCompactShard } from './compact.mjs';
+import { loadIndexes, resolveSquadPresets } from './indexes.mjs';
+import { REPO_ROOT, isPathInside, resolveCacheDir, resolveDataDir } from './paths.mjs';
+import { extractLocalReplay } from './replay.mjs';
+
+const MAX_BODY_BYTES = 256 * 1024; // 256 KiB request cap
+
+const STATIC_MIME = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.mjs', 'application/javascript; charset=utf-8'],
+  ['.js', 'application/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.svg', 'image/svg+xml']
+]);
+
+// Allowlisted top-level source directories served to same-origin local browser
+const ALLOWLIST_DIRS = new Set(['web', 'contracts', 'engine', 'fiction']);
+
+const SECURITY_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store',
+  'Pragma': 'no-cache',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'X-Content-Type-Options': 'nosniff'
+});
+
+function sendJson(res, statusCode, payload) {
+  const body = Buffer.from(canonicalStringify(payload), 'utf8');
+  res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(body.length)
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        const err = new Error('Body too large');
+        err.code = 'BUDGET';
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text.length > 0 ? JSON.parse(text) : {});
+      } catch {
+        const err = new Error('Malformed JSON');
+        err.code = 'INVALID_QUERY';
+        reject(err);
+      }
+    });
+    req.on('error', () => {
+      const err = new Error('Stream read error');
+      err.code = 'CORRUPT';
+      reject(err);
+    });
+  });
+}
+
+/**
+ * Resolve an allowlisted static file path safely inside REPO_ROOT (never serving local/ or outside files).
+ * @param {string} urlPath
+ * @param {string} staticRoot
+ */
+function resolveStaticAsset(urlPath, staticRoot) {
+  let clean = urlPath.split('?')[0];
+  if (clean === '/' || clean === '') clean = '/web/index.html';
+  if (clean.includes('\0') || clean.includes('\\') || clean.includes('..')) return null;
+
+  const trimmed = clean.replace(/^\/+/, '');
+  const parts = trimmed.split('/');
+  if (!ALLOWLIST_DIRS.has(parts[0])) {
+    // Also allow root-relative web assets like /screen.css -> /web/screen.css
+    const webCandidate = path.resolve(staticRoot, 'web', trimmed);
+    if (fs.existsSync(webCandidate) && fs.statSync(webCandidate).isFile()) {
+      const realWeb = fs.realpathSync(webCandidate);
+      const realRoot = fs.realpathSync(path.join(staticRoot, 'web'));
+      const ext = path.extname(realWeb).toLowerCase();
+      if (isPathInside(realRoot, realWeb) && STATIC_MIME.has(ext)) {
+        return { filePath: realWeb, mime: STATIC_MIME.get(ext) };
+      }
+    }
+    return null;
+  }
+
+  const candidate = path.resolve(staticRoot, ...parts);
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return null;
+  const realCandidate = fs.realpathSync(candidate);
+  const realAllowedRoot = fs.realpathSync(path.join(staticRoot, parts[0]));
+  const ext = path.extname(realCandidate).toLowerCase();
+  if (!isPathInside(realAllowedRoot, realCandidate) || !STATIC_MIME.has(ext)) return null;
+  return { filePath: realCandidate, mime: STATIC_MIME.get(ext) };
+}
+
+/**
+ * Create the local Halfstep HTTP loopback server (§8.2, §9).
+ *
+ * @param {{
+ *   host?: string,
+ *   port?: number,
+ *   env?: Record<string, string | undefined>,
+ *   dataDir?: string,
+ *   cacheDir?: string,
+ *   staticRoot?: string,
+ *   nowFn?: () => number,
+ *   preloadedRounds?: any[],
+ *   preloadedGames?: any[],
+ *   preloadedDraftActions?: any[],
+ *   corpusDigest?: string,
+ *   scope?: 'partial' | 'complete'
+ * }} [opts]
+ */
+export function createLocalServer(opts = {}) {
+  const host = opts.host ?? '127.0.0.1';
+  if (host !== '127.0.0.1') {
+    const err = new Error('Local server must bind exclusively to 127.0.0.1');
+    err.code = 'OUT_OF_SCOPE';
+    throw err;
+  }
+
+  const env = opts.env ?? process.env;
+  const nowFn = opts.nowFn ?? (() => Date.now());
+  const staticRoot = opts.staticRoot ?? REPO_ROOT;
+  const nonce = crypto.randomBytes(24).toString('base64url');
+  const replayLru = new BoundedLru(16);
+
+  // Volatile state cleared immediately on license expiry
+  let cachedRounds = opts.preloadedRounds ?? null;
+  let cachedGames = opts.preloadedGames ?? null;
+  let cachedDraftActions = opts.preloadedDraftActions ?? null;
+  let cachedExclusions = [];
+  let cachedIndexes = null;
+  let cachedCorpusDigest = opts.corpusDigest ?? null;
+  let cachedScope = opts.scope ?? 'partial';
+  let latestRevision = 0;
+  let latestDigest = null;
+  let authorizedRoundKeys = new Set();
+
+  function clearVolatileState() {
+    replayLru.clear();
+    cachedRounds = null;
+    cachedGames = null;
+    cachedDraftActions = null;
+    cachedExclusions = [];
+    cachedIndexes = null;
+    latestDigest = null;
+    authorizedRoundKeys.clear();
+  }
+
+  function ensureLoaded() {
+    if (cachedRounds !== null) return;
+    const dataDir = opts.dataDir ?? resolveDataDir({ env });
+    const cacheDir = opts.cacheDir ?? resolveCacheDir({ env });
+    const manifest = loadManifest(cacheDir);
+    cachedIndexes = loadIndexes(dataDir);
+    cachedCorpusDigest = manifest.corpusDigest ?? 'local-unindexed';
+    cachedScope = manifest.scope ?? 'partial';
+
+    const rounds = [];
+    const games = [];
+    const draftActions = [];
+    const exMap = new Map();
+
+    for (const sid of Object.keys(manifest.entries).sort()) {
+      const shard = readCompactShard(cacheDir, manifest, sid);
+      if (!shard) continue;
+      for (const ex of shard.exclusions ?? []) {
+        exMap.set(ex.reason, (exMap.get(ex.reason) ?? 0) + ex.n);
+      }
+      for (const sess of shard.sessions ?? []) {
+        if (!sess.valid) continue;
+        for (const da of sess.draftActions ?? []) draftActions.push(da);
+        for (const g of sess.games ?? []) {
+          games.push({
+            seriesId: shard.seriesId,
+            gameId: g.gameId,
+            map: g.map,
+            patch: g.patch,
+            winnerTeamId: g.teams?.find((t) => t.won)?.id ?? null,
+            teams: g.teams ?? []
+          });
+          for (const r of g.rounds ?? []) {
+            rounds.push({
+              ...r,
+              league: shard.eventName?.toLowerCase().includes('game changers')
+                ? 'Game Changers NA 2026'
+                : 'VCT Americas 2025',
+              scheduledStart: shard.scheduledStart
+            });
+          }
+        }
+      }
+    }
+
+    cachedRounds = rounds;
+    cachedGames = games;
+    cachedDraftActions = draftActions;
+    cachedExclusions = Array.from(exMap.entries()).map(([reason, n]) => ({ reason, n }));
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : opts.port ?? 0;
+    const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+    const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+
+    // 1. Validate Host header (§9)
+    const reqHost = String(req.headers.host ?? '');
+    if (!allowedHosts.has(reqHost)) {
+      sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+      return;
+    }
+
+    // 2. Validate Origin header when present (same-origin only, no CORS, §9)
+    const origin = req.headers.origin;
+    if (origin !== undefined && !allowedOrigins.has(String(origin))) {
+      sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+      return;
+    }
+
+    // 3. Reject CORS preflight
+    if (req.method === 'OPTIONS') {
+      sendJson(res, 405, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+      return;
+    }
+
+    const urlPath = String(req.url ?? '/').split('?')[0];
+
+    // 4. Static allowlisted GET routes
+    if (req.method === 'GET' && !urlPath.startsWith('/v1/')) {
+      const asset = resolveStaticAsset(urlPath, staticRoot);
+      if (!asset) {
+        sendJson(res, 404, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+        return;
+      }
+      const data = fs.readFileSync(asset.filePath);
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': asset.mime,
+        'Content-Length': String(data.length)
+      });
+      res.end(data);
+      return;
+    }
+
+    // 5. Recheck license expiry on every API request (§9: fail closed & clear volatile views)
+    const lic = checkLicense({
+      now: nowFn(),
+      env,
+      dataDir: opts.dataDir ?? null,
+      cacheDir: opts.cacheDir ?? null
+    });
+    if (!lic.ok) {
+      clearVolatileState();
+      sendJson(res, 403, makeErrorEnvelope(lic.code ?? 'EXPIRED', latestRevision, false));
+      return;
+    }
+
+    // 6. Session bootstrap endpoint (same-origin GET /v1/session supplies per-process nonce)
+    if (req.method === 'GET' && urlPath === '/v1/session') {
+      let presets = [];
+      try {
+        ensureLoaded();
+        if (cachedIndexes) {
+          const sq = resolveSquadPresets(cachedIndexes);
+          presets = [
+            { id: 'self-vct', league: sq.vct.league, teamId: sq.vct.teamId, teamName: sq.vct.teamName },
+            { id: 'self-gc', league: sq.gc.league, teamId: sq.gc.teamId, teamName: sq.gc.teamName }
+          ];
+        }
+      } catch {
+        presets = [];
+      }
+      sendJson(res, 200, {
+        v: CONTRACT_VERSION,
+        mode: 'local',
+        nonce,
+        scope: cachedScope,
+        expiresAt: lic.expiresAt,
+        presets
+      });
+      return;
+    }
+
+    // 7. Mutating / query API endpoints require exact per-process nonce (§9)
+    const providedNonce = String(req.headers['x-halfstep-nonce'] ?? '');
+    if (
+      providedNonce.length !== nonce.length ||
+      !crypto.timingSafeEqual(Buffer.from(providedNonce, 'utf8'), Buffer.from(nonce, 'utf8'))
+    ) {
+      sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/v1/view') {
+      try {
+        const body = await readJsonBody(req);
+        const revision = Number.isSafeInteger(body.revision) && body.revision >= 0 ? body.revision : latestRevision + 1;
+        const qCheck = validateQuery(body.query);
+        if (!qCheck.ok) {
+          sendJson(res, 400, makeErrorEnvelope('INVALID_QUERY', revision, false));
+          return;
+        }
+        ensureLoaded();
+        const view = executeViewQuery({
+          mode: 'local',
+          corpus: cachedCorpusDigest ?? 'local',
+          revision,
+          scope: cachedScope,
+          query: body.query,
+          rounds: cachedRounds ?? [],
+          games: cachedGames ?? [],
+          draftActions: cachedDraftActions ?? [],
+          exclusions: cachedExclusions,
+          selfScout: Boolean(body.selfScout)
+        });
+
+        latestRevision = revision;
+        latestDigest = view.digest;
+        authorizedRoundKeys = new Set();
+        for (const m of view.marks) {
+          for (const r of m.evidence) authorizedRoundKeys.add(r.round);
+          for (const r of m.exceptions) authorizedRoundKeys.add(r.round);
+        }
+        for (const p of view.profiles) {
+          for (const c of p.contacts) authorizedRoundKeys.add(c.round);
+          for (const s of p.shifts) {
+            for (const r of s.refs) authorizedRoundKeys.add(r.round);
+          }
+        }
+
+        sendJson(res, 200, view);
+      } catch (err) {
+        const code =
+          err?.code && ['INVALID_QUERY', 'NO_DATA', 'INCOMPLETE', 'OUT_OF_SCOPE', 'EXPIRED', 'STALE', 'BUDGET', 'CORRUPT'].includes(err.code)
+            ? err.code
+            : 'CORRUPT';
+        const status = code === 'INVALID_QUERY' ? 400 : code === 'BUDGET' ? 413 : code === 'NO_DATA' ? 404 : 500;
+        sendJson(res, status, makeErrorEnvelope(code, latestRevision, code === 'BUDGET'));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/v1/replay') {
+      try {
+        const body = await readJsonBody(req);
+        const revision = Number.isSafeInteger(body.revision) ? body.revision : -1;
+        const digest = typeof body.digest === 'string' ? body.digest : '';
+        const roundKey = typeof body.ref?.round === 'string' ? body.ref.round : '';
+
+        if (revision !== latestRevision || !latestDigest || digest !== latestDigest) {
+          sendJson(res, 409, makeErrorEnvelope('STALE', latestRevision, true));
+          return;
+        }
+        if (!roundKey || !authorizedRoundKeys.has(roundKey)) {
+          sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+          return;
+        }
+
+        ensureLoaded();
+        if (opts.preloadedRounds) {
+          const found = opts.preloadedRounds.find((r) => r.key === roundKey);
+          if (!found) {
+            sendJson(res, 404, makeErrorEnvelope('NO_DATA', latestRevision, false));
+            return;
+          }
+          const { toCanonicalRound } = await import('./replay.mjs');
+          sendJson(res, 200, {
+            v: CONTRACT_VERSION,
+            mode: 'local',
+            corpus: cachedCorpusDigest ?? 'local',
+            digest: latestDigest,
+            revision: latestRevision,
+            round: toCanonicalRound(found)
+          });
+          return;
+        }
+
+        const dataDir = opts.dataDir ?? resolveDataDir({ env });
+        const replay = await extractLocalReplay({
+          dataDir,
+          indexes: cachedIndexes,
+          roundKey,
+          corpus: cachedCorpusDigest ?? 'local',
+          digest: latestDigest,
+          revision: latestRevision,
+          lru: replayLru
+        });
+        sendJson(res, 200, replay);
+      } catch (err) {
+        const code =
+          err?.code && ['INVALID_QUERY', 'NO_DATA', 'INCOMPLETE', 'OUT_OF_SCOPE', 'EXPIRED', 'STALE', 'BUDGET', 'CORRUPT'].includes(err.code)
+            ? err.code
+            : 'CORRUPT';
+        sendJson(res, code === 'NO_DATA' ? 404 : 500, makeErrorEnvelope(code, latestRevision, false));
+      }
+      return;
+    }
+
+    sendJson(res, 404, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+  });
+
+  return {
+    server,
+    nonce,
+    clearVolatileState,
+    async listen() {
+      const lic = checkLicense({
+        now: nowFn(),
+        env,
+        dataDir: opts.dataDir ?? null,
+        cacheDir: opts.cacheDir ?? null
+      });
+      if (!lic.ok) {
+        const err = new Error(`License guard refused startup (${lic.reason})`);
+        err.code = lic.code ?? 'EXPIRED';
+        throw err;
+      }
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(opts.port ?? 4173, host, () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
+      });
+      const address = server.address();
+      return {
+        host,
+        port: typeof address === 'object' && address ? address.port : opts.port ?? 4173,
+        nonce
+      };
+    },
+    async close() {
+      clearVolatileState();
+      await new Promise((resolve) => server.close(() => resolve()));
+    }
+  };
+}
