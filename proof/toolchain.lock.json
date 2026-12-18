@@ -28,7 +28,10 @@
       "linter": "jetbrains/qodana-js",
       "config": "qodana.yaml",
       "workflow": ".github/workflows/qodana.yml",
-      "sarifVerifier": "tools/verify-sarif.mjs"
+      "sarifVerifier": "tools/verify-sarif.mjs",
+      "verifiedRunUrl": "https://github.com/janitestkr-collab/halfstep/actions/runs/50367310313",
+      "verifiedCommitSha": "b52078c",
+      "verifiedResult": "0 problem detected (reduced from 40 problems on run 50359565137); verify-sarif.mjs PASS"
     }
   ],
   "sessions": [
