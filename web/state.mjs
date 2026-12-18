@@ -35,7 +35,15 @@ export function createInitialQuery() {
 export function createWorkbenchState(adapter) {
   const listeners = new Set();
   let revision = 0;
+  let replaySeq = 0;
   let activeAbort = null;
+
+  const baseInitialQuery = () => (adapter.initialQuery ? normalizeQuery(adapter.initialQuery) : createInitialQuery());
+  const defaultVetoPool = () => (
+    adapter.mode === 'local' && Array.isArray(adapter.catalog?.maps) && adapter.catalog.maps.length > 0
+      ? adapter.catalog.maps.map((m) => m.id)
+      : ['quarry', 'foundry', 'canal']
+  );
 
   const state = {
     mode: adapter.mode,
@@ -43,7 +51,7 @@ export function createWorkbenchState(adapter) {
     loading: false,
     error: null,
     notice: null,
-    query: createInitialQuery(),
+    query: baseInitialQuery(),
     view: null,
     selectedMarkKey: null,
     selectedRoundKey: null,
@@ -58,8 +66,8 @@ export function createWorkbenchState(adapter) {
     inspectOpen: false,
     inspectTab: 'evidence',
     filtersOpen: false,
-    vetoPool: ['quarry', 'foundry', 'canal'],
-    vetoPinned: ['quarry'],
+    vetoPool: defaultVetoPool(),
+    vetoPinned: [defaultVetoPool()[0]].filter(Boolean),
     skipGaps: false,
     observedOnly: false,
     undoStack: [],
@@ -216,16 +224,16 @@ export function createWorkbenchState(adapter) {
       if (!mark) return;
       pushUndo();
       state.selectedMarkKey = mark.key;
-      const myRev = ++revision;
-      state.revision = myRev;
+      const mySeq = ++replaySeq;
+      const viewRev = state.view.revision;
       const primaryRef = mark.evidence[0] ?? null;
       const exceptionRef = mark.exceptions[0] ?? null;
       if (primaryRef) {
         const [mainRep, compRep] = await Promise.all([
-          adapter.getReplay(primaryRef, myRev, state.view.digest),
-          exceptionRef ? adapter.getReplay(exceptionRef, myRev, state.view.digest).catch(() => null) : Promise.resolve(null),
+          adapter.getReplay(primaryRef, viewRev, state.view.digest),
+          exceptionRef ? adapter.getReplay(exceptionRef, viewRev, state.view.digest).catch(() => null) : Promise.resolve(null),
         ]);
-        if (myRev !== revision) return;
+        if (mySeq !== replaySeq || viewRev !== state.view?.revision) return;
         state.selectedRoundKey = primaryRef.round;
         state.activeReplay = mainRep;
         state.compareReplay = compRep;
@@ -235,11 +243,11 @@ export function createWorkbenchState(adapter) {
 
     async selectRound(roundKey, { asCompare = false } = {}) {
       if (!state.view) return;
-      const myRev = ++revision;
-      state.revision = myRev;
+      const mySeq = ++replaySeq;
+      const viewRev = state.view.revision;
       const ref = { round: roundKey, subject: null, event: null, ms: 0, ordinal: 0 };
-      const rep = await adapter.getReplay(ref, myRev, state.view.digest);
-      if (myRev !== revision) return;
+      const rep = await adapter.getReplay(ref, viewRev, state.view.digest);
+      if (mySeq !== replaySeq || viewRev !== state.view?.revision) return;
       if (asCompare) {
         state.compareReplay = rep;
       } else {
@@ -266,15 +274,15 @@ export function createWorkbenchState(adapter) {
 
     async resetAll() {
       pushUndo();
-      state.query = createInitialQuery();
+      state.query = baseInitialQuery();
       state.corridorWidthM = 4;
       state.selfScout = false;
       state.rehearsalCompId = 'comp-recon-flash';
       state.budgetSlider = 4700;
       state.compareActive = false;
       state.compareLatched = false;
-      state.vetoPool = ['quarry', 'foundry', 'canal'];
-      state.vetoPinned = ['quarry'];
+      state.vetoPool = defaultVetoPool();
+      state.vetoPinned = [state.vetoPool[0]].filter(Boolean);
       state.notice = 'Filters and rehearsal reset.';
       await refresh('reset');
     },
@@ -304,7 +312,7 @@ export function createWorkbenchState(adapter) {
         }
       }
 
-      state.query = chosen ? chosen.query : createInitialQuery();
+      state.query = chosen ? chosen.query : baseInitialQuery();
       state.notice = chosen
         ? `Cleared ${chosen.label} filter to restore eligible rounds.`
         : 'Reset filters to restore eligible rounds.';
@@ -335,8 +343,8 @@ export function createWorkbenchState(adapter) {
 
     restoreVetoPool() {
       pushUndo();
-      state.vetoPool = ['quarry', 'foundry', 'canal'];
-      state.vetoPinned = ['quarry'];
+      state.vetoPool = defaultVetoPool();
+      state.vetoPinned = [state.vetoPool[0]].filter(Boolean);
       emit('veto');
     },
 

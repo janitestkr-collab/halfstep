@@ -19,8 +19,17 @@ import {
   REHEARSAL_COMPS,
 } from '../../fiction/scenes.mjs';
 import { FICTION_MAPS, getFictionMap } from '../../fiction/avenues.mjs';
+import {
+  CONTRACT_VERSION,
+  canonicalStringify,
+  computeCorpusDigest,
+  computeQueryDigest,
+} from '../../contracts/canonical.mjs';
+import { validateView, validateReplay } from '../../contracts/validate.mjs';
 
 const ENGINE_VERSION = 'halfstep-web-1.0.0';
+
+export const canonicalJson = canonicalStringify;
 
 let cachedCorpus = null;
 
@@ -29,59 +38,6 @@ export function getCorpus(seed = FICTION_SEED) {
     cachedCorpus = createFictionCorpus(seed);
   }
   return cachedCorpus;
-}
-
-/**
- * Deterministic canonical string serialization for query digesting (§8.2).
- */
-export function canonicalJson(value) {
-  if (value === null) return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new TypeError('Non-finite JSON number');
-    return Object.is(value, -0) ? '0' : String(value);
-  }
-  if (typeof value === 'string') return JSON.stringify(value.normalize('NFC'));
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  if (typeof value === 'object') {
-    const keys = Object.keys(value).sort();
-    const parts = [];
-    for (const k of keys) {
-      parts.push(`${JSON.stringify(k.normalize('NFC'))}:${canonicalJson(value[k])}`);
-    }
-    return `{${parts.join(',')}}`;
-  }
-  throw new TypeError(`Unsupported canonical type: ${typeof value}`);
-}
-
-/**
- * Lightweight deterministic SHA-256 hex digest (Web Crypto in browser, node:crypto or pure fallback).
- * Uses synchronous FNV-1a-256 deterministic hash if async crypto is unavailable so view queries stay synchronous and deterministic.
- */
-function deterministicHex256(input) {
-  const str = String(input);
-  const h = new Uint32Array([
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]);
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    const lane = i & 7;
-    h[lane] = Math.imul(h[lane] ^ code, 0x01000193) >>> 0;
-    const next = (lane + 1) & 7;
-    h[next] = ((h[next] << 5) | (h[next] >>> 27)) ^ h[lane];
-    h[next] >>>= 0;
-  }
-  // 4 mixing rounds for avalanche
-  for (let r = 0; r < 4; r += 1) {
-    for (let j = 0; j < 8; j += 1) {
-      h[j] = Math.imul(h[j] ^ h[(j + 3) & 7] ^ (r + 1), 0x85ebca6b) >>> 0;
-      h[j] = (h[j] ^ (h[j] >>> 13)) >>> 0;
-    }
-  }
-  return Array.from(h, (v) => v.toString(16).padStart(8, '0')).join('');
 }
 
 export function normalizeQuery(raw = {}) {
@@ -375,7 +331,13 @@ function buildVetoRows(corpus, teamId) {
  */
 export function createFictionAdapter(seed = FICTION_SEED) {
   const corpus = getCorpus(seed);
-  const corpusDigest = deterministicHex256(`${corpus.corpusId}:${FICTION_GENERATOR_VERSION}:${seed}`);
+  const corpusDigest = computeCorpusDigest({
+    v: CONTRACT_VERSION,
+    mode: 'fiction',
+    corpus: corpus.corpusId,
+    seed,
+    generatorVersion: FICTION_GENERATOR_VERSION,
+  });
 
   return {
     mode: 'fiction',
@@ -467,12 +429,16 @@ export function createFictionAdapter(seed = FICTION_SEED) {
       const profiles = rawProfiles.map(sanitizeWeaponProfile);
       const veto = buildVetoRows(corpus, query.team);
 
-      const digest = deterministicHex256(
-        canonicalJson([1, 'fiction', corpus.corpusId, query, ENGINE_VERSION])
-      );
+      const digest = computeQueryDigest({
+        v: CONTRACT_VERSION,
+        mode: 'fiction',
+        corpus: corpus.corpusId,
+        query,
+        engineVersion: ENGINE_VERSION,
+      });
 
-      return {
-        v: 1,
+      const view = {
+        v: CONTRACT_VERSION,
         mode: 'fiction',
         corpus: corpus.corpusId,
         digest,
@@ -485,6 +451,13 @@ export function createFictionAdapter(seed = FICTION_SEED) {
         call,
         exclusions,
       };
+      const check = validateView(view);
+      if (!check.ok) {
+        const err = new Error(`Fiction view failed contract validation: ${check.errors.join('; ')}`);
+        err.envelope = { v: CONTRACT_VERSION, code: 'CORRUPT', revision, retryable: false };
+        throw err;
+      }
+      return view;
     },
 
     async getReplay(ref, revision = 1, digest = corpusDigest) {
@@ -499,14 +472,21 @@ export function createFictionAdapter(seed = FICTION_SEED) {
         err.envelope = { v: 1, code: 'NO_DATA', revision, retryable: false };
         throw err;
       }
-      return {
-        v: 1,
+      const replay = {
+        v: CONTRACT_VERSION,
         mode: 'fiction',
         corpus: corpus.corpusId,
         digest,
         revision,
         round,
       };
+      const check = validateReplay(replay);
+      if (!check.ok) {
+        const err = new Error(`Fiction replay failed contract validation: ${check.errors.join('; ')}`);
+        err.envelope = { v: CONTRACT_VERSION, code: 'CORRUPT', revision, retryable: false };
+        throw err;
+      }
+      return replay;
     },
 
     getMapGeometry(mapId) {

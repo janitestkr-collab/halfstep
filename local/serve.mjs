@@ -10,7 +10,8 @@ import {
 } from '../contracts/canonical.mjs';
 import {
   makeErrorEnvelope,
-  validateQuery
+  validateQuery,
+  validateReplay
 } from '../contracts/validate.mjs';
 import { executeViewQuery } from '../engine/query.mjs';
 import { checkLicense } from './expiry.mjs';
@@ -84,6 +85,148 @@ async function readJsonBody(req) {
       reject(err);
     });
   });
+}
+
+const LOCAL_INDEX_PATHS = new Set(['/', '/index.html', '/web/index.html']);
+
+function injectLoopbackHtml(html, nonce) {
+  const safeNonce = String(nonce).replace(/[^A-Za-z0-9_-]/g, '');
+  let out = html.replace(
+    '</head>',
+    `  <meta name="halfstep-nonce" content="${safeNonce}">\n</head>`
+  );
+  out = out.replace(
+    '<script type="module" src="./main.mjs"></script>',
+    '<script type="module" src="./adapters/loopback.mjs"></script>\n  <script type="module" src="./main.mjs"></script>'
+  );
+  return out;
+}
+
+function buildLocalSessionCatalog(rounds, indexes, presets) {
+  const teamMap = new Map();
+  const mapSet = new Set();
+  const patchSet = new Set();
+  const abilitySet = new Set();
+
+  for (const r of rounds ?? []) {
+    if (r.map) mapSet.add(String(r.map));
+    if (r.patch) patchSet.add(String(r.patch));
+    for (const a of r.actors ?? []) {
+      const tid = String(a.team);
+      let entry = teamMap.get(tid);
+      if (!entry) {
+        const metaTeam = indexes?.valTeams?.get(tid);
+        entry = { id: tid, name: metaTeam?.name ?? tid, rosterMap: new Map() };
+        teamMap.set(tid, entry);
+      }
+      if (!entry.rosterMap.has(a.id)) {
+        const metaPlayer = indexes?.valPlayers?.get(a.id);
+        entry.rosterMap.set(a.id, {
+          id: String(a.id),
+          name: metaPlayer?.name ?? String(a.id),
+          agent: String(a.agent)
+        });
+      }
+    }
+    for (const c of r.casts ?? []) {
+      if (c.ability) abilitySet.add(String(c.ability));
+    }
+  }
+
+  const teams = Array.from(teamMap.values())
+    .map((t) => ({
+      id: t.id,
+      name: t.name,
+      roster: Array.from(t.rosterMap.values()).sort((a, b) => a.name.localeCompare(b.name))
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const maps = Array.from(mapSet)
+    .sort()
+    .map((id) => ({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }));
+  const patches = Array.from(patchSet).sort();
+  const abilities = Array.from(abilitySet)
+    .sort()
+    .map((id) => ({ id, label: id }));
+  const weapons = [
+    { id: 'operator', label: 'Operator' },
+    { id: 'odin', label: 'Odin' },
+    { id: 'outlaw', label: 'Outlaw' },
+    { id: 'marshal', label: 'Marshal' }
+  ];
+  const comps = [
+    { id: 'comp-recon-flash', label: 'Recon + Flash', counterAbilities: ['recon-bolt', 'flashpoint'] },
+    { id: 'comp-no-counter', label: 'No counter utility', counterAbilities: [] }
+  ];
+
+  // Build sensible local quickstart initialQuery (§7.1: Lotus example when VCT preset present)
+  let initialQuery = null;
+  const vctPreset = presets.find((p) => p.id === 'self-vct');
+  if (vctPreset) {
+    const hasLotusVyse = (rounds ?? []).some(
+      (r) =>
+        String(r.map).toLowerCase() === 'lotus' &&
+        (r.actors ?? []).some(
+          (a) => a.team === vctPreset.teamId && a.side === 'defender' && String(a.agent).toLowerCase() === 'vyse'
+        )
+    );
+    if (hasLotusVyse) {
+      initialQuery = {
+        team: vctPreset.teamId,
+        opponents: [],
+        map: 'lotus',
+        leagues: [vctPreset.league],
+        players: [],
+        agents: ['vyse'],
+        comp: [],
+        patches: [],
+        sides: ['defender'],
+        weapons: [],
+        abilities: ['shear'],
+        weaponScope: 'barrier',
+        samePlayer: false,
+        bin: 'prep',
+        phase: 'prep',
+        layer: 'origin',
+        cell: null,
+        polygon: [],
+        leadMs: 2000,
+        model: null
+      };
+    }
+  }
+  if (!initialQuery && rounds && rounds.length > 0) {
+    const first = rounds[0];
+    const defActor = (first.actors ?? []).find((a) => a.side === 'defender') ?? first.actors?.[0];
+    const prepCast = (first.casts ?? []).find((c) => c.teamId === defActor?.team && c.phase === 'prep');
+    initialQuery = {
+      team: defActor?.team ?? (teams[0]?.id ?? 'team-1'),
+      opponents: [],
+      map: String(first.map ?? (maps[0]?.id ?? 'unknown')),
+      leagues: first.league ? [String(first.league)] : [],
+      players: [],
+      agents: [],
+      comp: [],
+      patches: [],
+      sides: [defActor?.side === 'attacker' ? 'attacker' : 'defender'],
+      weapons: [],
+      abilities: prepCast?.ability ? [String(prepCast.ability)] : [],
+      weaponScope: 'barrier',
+      samePlayer: false,
+      bin: prepCast ? 'prep' : 'all',
+      phase: prepCast ? 'prep' : null,
+      layer: 'origin',
+      cell: null,
+      polygon: [],
+      leadMs: 2000,
+      model: null
+    };
+  }
+
+  return {
+    catalog: { teams, maps, patches, abilities, weapons, comps },
+    initialQuery
+  };
 }
 
 /**
@@ -209,11 +352,15 @@ export function createLocalServer(opts = {}) {
             teams: g.teams ?? []
           });
           for (const r of g.rounds ?? []) {
+            const evLower = String(shard.eventName ?? '').toLowerCase();
+            const league = evLower.includes('game changers')
+              ? 'Game Changers NA 2026'
+              : evLower.includes('vct')
+                ? 'VCT Americas 2025'
+                : (shard.eventName || 'Local');
             rounds.push({
               ...r,
-              league: shard.eventName?.toLowerCase().includes('game changers')
-                ? 'Game Changers NA 2026'
-                : 'VCT Americas 2025',
+              league,
               scheduledStart: shard.scheduledStart
             });
           }
@@ -257,12 +404,28 @@ export function createLocalServer(opts = {}) {
 
     // 4. Static allowlisted GET routes
     if (req.method === 'GET' && !urlPath.startsWith('/v1/')) {
+      const isEntryHtml = LOCAL_INDEX_PATHS.has(urlPath);
+      if (isEntryHtml) {
+        const entryLic = checkLicense({
+          now: nowFn(),
+          env,
+          dataDir: opts.dataDir ?? null,
+          cacheDir: opts.cacheDir ?? null
+        });
+        if (!entryLic.ok) {
+          clearVolatileState();
+          sendJson(res, 403, makeErrorEnvelope(entryLic.code ?? 'EXPIRED', latestRevision, false));
+          return;
+        }
+      }
       const asset = resolveStaticAsset(urlPath, staticRoot);
       if (!asset) {
         sendJson(res, 404, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
         return;
       }
-      const data = fs.readFileSync(asset.filePath);
+      const data = isEntryHtml
+        ? Buffer.from(injectLoopbackHtml(fs.readFileSync(asset.filePath, 'utf8'), nonce), 'utf8')
+        : fs.readFileSync(asset.filePath);
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': asset.mime,
@@ -285,28 +448,40 @@ export function createLocalServer(opts = {}) {
       return;
     }
 
-    // 6. Session bootstrap endpoint (same-origin GET /v1/session supplies per-process nonce)
+    // 6. Session bootstrap endpoint (same-origin GET /v1/session supplies per-process nonce & catalog)
     if (req.method === 'GET' && urlPath === '/v1/session') {
       let presets = [];
+      let catalog = null;
+      let initialQuery = null;
       try {
         ensureLoaded();
         if (cachedIndexes) {
-          const sq = resolveSquadPresets(cachedIndexes);
-          presets = [
-            { id: 'self-vct', league: sq.vct.league, teamId: sq.vct.teamId, teamName: sq.vct.teamName },
-            { id: 'self-gc', league: sq.gc.league, teamId: sq.gc.teamId, teamName: sq.gc.teamName }
-          ];
+          try {
+            const sq = resolveSquadPresets(cachedIndexes);
+            presets = [
+              { id: 'self-vct', league: sq.vct.league, teamId: sq.vct.teamId, teamName: sq.vct.teamName },
+              { id: 'self-gc', league: sq.gc.league, teamId: sq.gc.teamId, teamName: sq.gc.teamName }
+            ];
+          } catch {
+            presets = [];
+          }
         }
+        const meta = buildLocalSessionCatalog(cachedRounds ?? [], cachedIndexes, presets);
+        catalog = meta.catalog;
+        initialQuery = meta.initialQuery;
       } catch {
         presets = [];
       }
       sendJson(res, 200, {
         v: CONTRACT_VERSION,
         mode: 'local',
+        corpus: cachedCorpusDigest ?? 'local',
         nonce,
         scope: cachedScope,
         expiresAt: lic.expiresAt,
-        presets
+        presets,
+        catalog,
+        initialQuery
       });
       return;
     }
@@ -394,14 +569,20 @@ export function createLocalServer(opts = {}) {
             return;
           }
           const { toCanonicalRound } = await import('./replay.mjs');
-          sendJson(res, 200, {
+          const replayPayload = {
             v: CONTRACT_VERSION,
             mode: 'local',
             corpus: cachedCorpusDigest ?? 'local',
             digest: latestDigest,
             revision: latestRevision,
             round: toCanonicalRound(found)
-          });
+          };
+          const rCheck = validateReplay(replayPayload);
+          if (!rCheck.ok) {
+            sendJson(res, 500, makeErrorEnvelope('CORRUPT', latestRevision, false));
+            return;
+          }
+          sendJson(res, 200, replayPayload);
           return;
         }
 

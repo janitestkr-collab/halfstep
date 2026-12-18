@@ -42,9 +42,18 @@ export async function ingestSeriesBatch(params) {
   let processed = 0;
   let resumed = 0;
   let quarantined = 0;
+  let validSeries = 0;
+  let invalidSeries = 0;
   let totalValidGames = 0;
   let totalRetainedRounds = 0;
   let totalSessions = 0;
+  let peakRssBytes = process.memoryUsage().rss;
+  const target = seriesEntries.length;
+
+  const trackRss = () => {
+    const cur = process.memoryUsage().rss;
+    if (cur > peakRssBytes) peakRssBytes = cur;
+  };
 
   for (const seriesMeta of seriesEntries) {
     let eventsPath;
@@ -72,6 +81,8 @@ export async function ingestSeriesBatch(params) {
       resumed++;
       totalValidGames += entry.validGames ?? 0;
       totalRetainedRounds += entry.retainedRounds ?? 0;
+      if ((entry.validGames ?? 0) > 0) validSeries++;
+      else invalidSeries++;
       processed++;
       continue;
     }
@@ -108,23 +119,42 @@ export async function ingestSeriesBatch(params) {
     });
     totalValidGames += entry.validGames;
     totalRetainedRounds += entry.retainedRounds;
+    if (entry.validGames > 0) validSeries++;
+    else invalidSeries++;
     processed++;
+    trackRss();
+
+    if (params.progress && (processed % 50 === 0 || processed === target)) {
+      saveManifest(cacheDir, manifest);
+      const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+      const newlyDone = Math.max(1, processed - resumed);
+      const remaining = target - processed - quarantined;
+      const etaSec = Math.round((elapsedSec / newlyDone) * Math.max(0, remaining));
+      const b = checkDiskBudget(cacheDir);
+      process.stderr.write(
+        `[ingest] ${processed + quarantined}/${target} (valid=${validSeries} invalid=${invalidSeries} quar=${quarantined} games=${totalValidGames} rounds=${totalRetainedRounds} cache=${b.usedCacheMiB}MiB free=${b.freeMiB}MiB rssPeak=${Math.round(peakRssBytes / (1024 * 1024))}MiB eta=${etaSec}s)\n`
+      );
+    }
   }
 
   saveManifest(cacheDir, manifest);
+  trackRss();
   const budget = checkDiskBudget(cacheDir);
   const elapsedMs = Date.now() - startedAt;
 
   return {
     scope,
-    targetSeries: seriesEntries.length,
+    targetSeries: target,
     processed,
     resumed,
     quarantined,
+    validSeries,
+    invalidSeries,
     totalSessions,
     totalValidGames,
     totalRetainedRounds,
     elapsedMs,
+    peakRssMiB: Math.round((peakRssBytes / (1024 * 1024)) * 100) / 100,
     corpusDigestPrefix: manifest.corpusDigest ? manifest.corpusDigest.slice(0, 12) : null,
     budget
   };
@@ -208,7 +238,8 @@ async function main() {
       cacheDir,
       seriesEntries: batch,
       scope: batch.length === indexes.seriesList.length ? 'complete' : 'partial',
-      force: Boolean(flags.force)
+      force: Boolean(flags.force),
+      progress: true
     });
     console.log(
       JSON.stringify(
@@ -218,10 +249,14 @@ async function main() {
           scope: summary.scope,
           seriesProcessed: summary.processed,
           seriesResumed: summary.resumed,
+          validSeries: summary.validSeries,
+          invalidSeries: summary.invalidSeries,
           quarantined: summary.quarantined,
+          totalSessions: summary.totalSessions,
           validGamesCommitted: summary.totalValidGames,
           retainedRoundsCommitted: summary.totalRetainedRounds,
           elapsedMs: summary.elapsedMs,
+          peakRssMiB: summary.peakRssMiB,
           cacheUsedMiB: summary.budget.usedCacheMiB,
           diskFreeMiB: summary.budget.freeMiB
         },

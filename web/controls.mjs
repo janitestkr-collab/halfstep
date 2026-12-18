@@ -163,7 +163,8 @@ export function createControls({
     }
 
     const mark = store.getSelectedMark();
-    const primaryWeapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || 'long-rifle')) ?? view.profiles[0];
+    const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
+    const primaryWeapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || defaultWeapon)) ?? view.profiles[0];
 
     // Empty state (§7.1)
     if (!mark && state.query.layer !== 'estimate') {
@@ -253,7 +254,7 @@ export function createControls({
     watchBtn.type = 'button';
     watchBtn.id = 'btn-watch-round';
     watchBtn.addEventListener('click', async () => {
-      await store.updateQuery({ layer: 'hold', phase: null, weapons: ['long-rifle'] });
+      await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
       cursor.seek(12400);
       access.announce('Opened synced round replay at +12.4 seconds.');
     });
@@ -299,7 +300,8 @@ export function createControls({
 
     const view = state.view;
     const mark = store.getSelectedMark();
-    const weapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || 'long-rifle')) ?? view.profiles[0];
+    const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
+    const weapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || defaultWeapon)) ?? view.profiles[0];
 
     if (state.inspectTab === 'evidence') {
       if (!mark) {
@@ -322,25 +324,23 @@ export function createControls({
       // Supporting rounds list
       body.append(el('h3', 'drawer-subhead', `Supporting rounds (${mark.evidence.length})`));
       const supList = el('ul', 'round-list');
-      for (const ref of mark.evidence) {
+      mark.evidence.forEach((ref, idx) => {
         const li = document.createElement('li');
-        const roundObj = adapter.mode === 'fiction'
-          ? null
-          : null;
         const isCurrent = state.selectedRoundKey === ref.round;
         const btn = el(
           'button',
           isCurrent ? 'round-row is-active' : 'round-row',
-          `Open clip (${formatElapsedMs(ref.ms)})`
+          `Support #${idx + 1} (${formatElapsedMs(ref.ms)})`
         );
         btn.type = 'button';
         btn.dataset.roundKey = ref.round;
-        // Look up round number from active/adapter asynchronously or label clearly
-        adapter.getReplay(ref, state.revision, view.digest).then((rep) => {
-          if (rep?.round) {
-            btn.textContent = `Round ${rep.round.number} (${rep.round.patch}) at ${formatElapsedMs(ref.ms)}`;
-          }
-        }).catch(() => {});
+        if (adapter.mode === 'fiction') {
+          adapter.getReplay(ref, view.revision, view.digest).then((rep) => {
+            if (rep?.round) {
+              btn.textContent = `Round ${rep.round.number} (${rep.round.patch}) at ${formatElapsedMs(ref.ms)}`;
+            }
+          }).catch(() => {});
+        }
         btn.addEventListener('click', async () => {
           await store.selectRound(ref.round, { asCompare: false });
           const cue = Math.max(-15000, ref.ms - 3000);
@@ -349,7 +349,7 @@ export function createControls({
         });
         li.append(btn);
         supList.append(li);
-      }
+      });
       body.append(supList);
 
       // Observable exceptions list
@@ -358,20 +358,22 @@ export function createControls({
         body.append(el('p', 'drawer-note', 'No comparable exception round observed in this filter.'));
       } else {
         const excList = el('ul', 'round-list');
-        for (const ref of mark.exceptions) {
+        mark.exceptions.forEach((ref, idx) => {
           const li = document.createElement('li');
           const isComp = state.compareReplay?.round?.key === ref.round;
           const btn = el(
             'button',
             isComp ? 'round-row is-compare' : 'round-row',
-            `Compare clip (${formatElapsedMs(ref.ms)})`
+            `Exception #${idx + 1} (${formatElapsedMs(ref.ms)})`
           );
           btn.type = 'button';
-          adapter.getReplay(ref, state.revision, view.digest).then((rep) => {
-            if (rep?.round) {
-              btn.textContent = `Exception Round ${rep.round.number} (${rep.round.patch}) at ${formatElapsedMs(ref.ms)}`;
-            }
-          }).catch(() => {});
+          if (adapter.mode === 'fiction') {
+            adapter.getReplay(ref, view.revision, view.digest).then((rep) => {
+              if (rep?.round) {
+                btn.textContent = `Exception Round ${rep.round.number} (${rep.round.patch}) at ${formatElapsedMs(ref.ms)}`;
+              }
+            }).catch(() => {});
+          }
           btn.addEventListener('click', async () => {
             await store.selectRound(ref.round, { asCompare: true });
             if (!compare.isActive()) compare.toggleLatch();
@@ -379,7 +381,7 @@ export function createControls({
           });
           li.append(btn);
           excList.append(li);
-        }
+        });
         body.append(excList);
       }
       return;
@@ -704,17 +706,19 @@ export function createControls({
 
   function bindEvents() {
     // Top layer switcher
+    const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
+    const defaultAbilities = adapter.mode === 'local' ? (adapter.initialQuery?.abilities ?? []) : ['wire-anchor'];
     for (const btn of dom.layerBtns) {
       btn.addEventListener('click', async () => {
         const layer = btn.dataset.layerBtn;
         if (layer === 'hold') {
-          await store.updateQuery({ layer: 'hold', phase: null, weapons: ['long-rifle'] });
+          await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
           cursor.seek(12400);
         } else if (layer === 'estimate') {
           await store.updateQuery({ layer: 'estimate', phase: null, weapons: [] });
           cursor.seek(14800);
         } else {
-          await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: ['wire-anchor'] });
+          await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities });
           cursor.seek(-3500);
         }
         access.announce(`Switched view to ${btn.textContent}.`);

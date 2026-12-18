@@ -31,6 +31,8 @@ const PUBLIC_FILES = [
   { src: 'web/brief.mjs', dst: 'brief.mjs' },
   { src: 'web/access.mjs', dst: 'access.mjs' },
   { src: 'web/adapters/fiction.mjs', dst: 'adapters/fiction.mjs' },
+  { src: 'contracts/canonical.mjs', dst: 'contracts/canonical.mjs' },
+  { src: 'contracts/validate.mjs', dst: 'contracts/validate.mjs' },
   { src: 'fiction/avenues.mjs', dst: 'fiction/avenues.mjs' },
   { src: 'fiction/scenes.mjs', dst: 'fiction/scenes.mjs' },
   { src: 'fiction/create.mjs', dst: 'fiction/create.mjs' },
@@ -43,6 +45,8 @@ const FORBIDDEN_PATTERNS = [
   /sourceMappingURL=/i,
   /\/v1\/view\b/,
   /\/v1\/replay\b/,
+  /127\.0\.0\.1/,
+  /\blocalhost\b/i,
 ];
 
 function sha256Hex(buffer) {
@@ -54,7 +58,9 @@ function rewritePublicImports(dstRel, text) {
     return text.replaceAll("'../fiction/avenues.mjs'", "'./fiction/avenues.mjs'");
   }
   if (dstRel === 'adapters/fiction.mjs') {
-    return text.replaceAll("'../../fiction/", "'../fiction/");
+    return text
+      .replaceAll("'../../fiction/", "'../fiction/")
+      .replaceAll("'../../contracts/", "'../contracts/");
   }
   return text;
 }

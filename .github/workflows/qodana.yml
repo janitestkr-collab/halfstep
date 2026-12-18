@@ -1,0 +1,57 @@
+name: Halfstep Source & Qodana Verification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify-and-qodana:
+    name: Guard, Test, Public Build, and Qodana Scan (Fiction Only)
+    runs-on: ubuntu-latest
+    env:
+      # Hard isolation: CI runs strictly on source + synthetic fiction with zero licensed data paths.
+      STL_DATA_DIR: ""
+      HALFSTEP_CACHE_DIR: ""
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify repository privacy and isolation guard
+        run: node tools/guard.mjs --all
+
+      - name: Run full unit and synthetic integration test suite
+        run: node --test
+
+      - name: Verify deterministic public build (2x identical SHA-256)
+        run: |
+          node tools/build-public.mjs > build1.json
+          node tools/build-public.mjs > build2.json
+          diff -u build1.json build2.json
+          rm -f build1.json build2.json
+
+      - name: Run Qodana JS/TS inspection (failThreshold 0)
+        uses: JetBrains/qodana-action@v2025.2
+        env:
+          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
+        with:
+          results-dir: qodana-results
+          args: --fail-threshold,0
+          upload-result: false
+
+      - name: Verify Qodana SARIF report strictly
+        run: node tools/verify-sarif.mjs qodana-results/qodana.sarif.json

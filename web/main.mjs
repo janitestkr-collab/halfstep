@@ -19,6 +19,10 @@ async function boot() {
     ? window.__HALFSTEP_ADAPTER__
     : createFictionAdapter(2627);
 
+  if (typeof adapter.init === 'function') {
+    await adapter.init();
+  }
+
   const store = createWorkbenchState(adapter);
   const canvasEl = document.getElementById('cad-canvas');
   const stageEl = document.getElementById('workbench');
@@ -33,7 +37,12 @@ async function boot() {
 
   function drawNow() {
     const mapDef = adapter.getMapGeometry?.(store.state.query.map) ?? null;
-    if (mapDef) camera.setBounds(mapDef.boundsCm);
+    if (mapDef) {
+      camera.setBounds(mapDef.boundsCm);
+    } else if (store.state.activeReplay?.round?.bounds) {
+      const [[xMinMm, yMinMm], [xMaxMm, yMaxMm]] = store.state.activeReplay.round.bounds;
+      camera.setBounds([[xMinMm / 10, yMinMm / 10], [xMaxMm / 10, yMaxMm / 10]]);
+    }
     lastRenderMs = canvasApi.render(store.state, mapDef, cursor.getState().currentMs);
   }
 
@@ -172,7 +181,8 @@ async function boot() {
     if (reason === 'boot' || reason === 'query' || reason === 'mark' || reason === 'round' || reason === 'undo' || reason === 'reset' || reason === 'clear-filter') {
       const round = state.activeReplay?.round;
       if (round) {
-        const activeWeapon = state.query.weapons[0] || 'long-rifle';
+        const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
+        const activeWeapon = state.query.weapons[0] || defaultWeapon;
         const focal = round.spans.find((s) => s.weapon === activeWeapon)?.player ?? round.casts[0]?.ref?.subject;
         const defaultCue = state.query.layer === 'hold'
           ? 12400

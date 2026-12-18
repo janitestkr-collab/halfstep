@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 import { buildPublic } from '../tools/build-public.mjs';
+import { encodeRoundKey } from '../contracts/canonical.mjs';
+import { createLocalServer } from '../local/serve.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -135,9 +137,9 @@ class CdpClient {
   }
 }
 
-export async function withChromePage(fn, { width = 1440, height = 900, reducedMotion = false } = {}) {
-  const manifest = buildPublic({ outDir: DIST });
-  const srv = await startStaticServer(DIST);
+export async function withChromePage(fn, { width = 1440, height = 900, reducedMotion = false, customServer = null } = {}) {
+  const manifest = customServer ? null : buildPublic({ outDir: DIST });
+  const srv = customServer ?? await startStaticServer(DIST);
   const chromeBin = findChromeBinary();
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-chrome-qa-'));
 
@@ -431,6 +433,139 @@ export async function runMacroQa() {
       screenshots: shots,
     }, null, 2));
   });
+
+  // Pass 2: Live Chrome E2E on local/serve.mjs loopback server (synthetic preloaded fixture, zero GRID data)
+  await runLoopbackMacroQa();
+}
+
+function buildSyntheticLoopbackRounds() {
+  const bounds = { min: { x: 0, y: 0 }, max: { x: 10000, y: 10000 } };
+  const makeActors = (opHold) => [
+    { id: 'lp1', team: 'syn-c9', agent: 'vyse', side: 'defender', prepCredits: 4000, barrierCredits: 1200, loadout: 3900, items: ['vandal'], barrierPos: { x: 2000, y: 2000 } },
+    { id: 'lp2', team: 'syn-c9', agent: 'jett', side: 'defender', prepCredits: 5200, barrierCredits: 500, loadout: opHold ? 5700 : 3900, items: [opHold ? 'operator' : 'phantom'], barrierPos: { x: 2500, y: 2000 } },
+    { id: 'lp3', team: 'syn-c9', agent: 'omen', side: 'defender', prepCredits: 3800, barrierCredits: 900, loadout: 3900, items: ['phantom'], barrierPos: { x: 3000, y: 2000 } },
+    { id: 'lp4', team: 'syn-c9', agent: 'viper', side: 'defender', prepCredits: 3800, barrierCredits: 900, loadout: 3900, items: ['phantom'], barrierPos: { x: 3500, y: 2000 } },
+    { id: 'lp5', team: 'syn-c9', agent: 'killjoy', side: 'defender', prepCredits: 3800, barrierCredits: 900, loadout: 3900, items: ['vandal'], barrierPos: { x: 4000, y: 2000 } },
+    { id: 'op1', team: 'syn-opp', agent: 'sova', side: 'attacker', prepCredits: 4000, barrierCredits: 1000, loadout: 3900, items: ['vandal'], barrierPos: { x: 7000, y: 8000 } },
+    { id: 'op2', team: 'syn-opp', agent: 'raze', side: 'attacker', prepCredits: 4000, barrierCredits: 1000, loadout: 3900, items: ['vandal'], barrierPos: { x: 7500, y: 8000 } },
+    { id: 'op3', team: 'syn-opp', agent: 'omen', side: 'attacker', prepCredits: 4000, barrierCredits: 1000, loadout: 3900, items: ['phantom'], barrierPos: { x: 8000, y: 8000 } },
+    { id: 'op4', team: 'syn-opp', agent: 'cypher', side: 'attacker', prepCredits: 4000, barrierCredits: 1000, loadout: 3900, items: ['phantom'], barrierPos: { x: 8500, y: 8000 } },
+    { id: 'op5', team: 'syn-opp', agent: 'breach', side: 'attacker', prepCredits: 4000, barrierCredits: 1000, loadout: 3900, items: ['vandal'], barrierPos: { x: 9000, y: 8000 } },
+  ];
+
+  const makeRound = (num, castX, castY, opHold) => {
+    const key = encodeRoundKey('val', 'syn-lb-1', 1, 'syn-g-1', `seg-${num}`, 1);
+    const actors = makeActors(opHold);
+    const snapPlayers = (xShift) => actors.map((a) => ({
+      id: a.id,
+      x: a.id === 'lp2' ? 6000 + xShift : a.barrierPos.x,
+      y: a.id === 'lp2' ? 7000 : a.barrierPos.y,
+      alive: true,
+    }));
+    return {
+      key,
+      seriesId: 'syn-lb-1',
+      session: 1,
+      gameId: 'syn-g-1',
+      segmentId: `seg-${num}`,
+      attempt: 1,
+      number: num,
+      map: 'quarry',
+      patch: '11.04',
+      league: 'Synthetic Loopback',
+      scheduledStart: '2026-12-01T10:00:00Z',
+      bounds,
+      startMs: -15000,
+      endMs: 45000,
+      winnerTeamId: num === 1 ? 'syn-c9' : 'syn-opp',
+      actors,
+      casts: [
+        {
+          eventId: `ev-cast-${num}`,
+          actorId: 'lp1',
+          teamId: 'syn-c9',
+          ability: 'shear',
+          tMs: -3500,
+          ordinal: 4,
+          phase: 'prep',
+          quality: {
+            q: 'ok',
+            eligibleForHardHotspot: true,
+            rawPosCm: { x: castX, y: castY, z: 0 },
+            pose: { xy: [castX * 10, castY * 10], zMm: 0, viewPpm: [1000000, 0, 0], velocityMmS: [0, 0, 0], hz: 5, q: 'ok' },
+          },
+        },
+      ],
+      damages: [],
+      kills: [],
+      weaponEvents: [],
+      snapshots: [
+        { tMs: 0, ordinal: 10, players: snapPlayers(0) },
+        { tMs: 1000, ordinal: 11, players: snapPlayers(20) },
+        { tMs: 12000, ordinal: 12, players: snapPlayers(30) },
+      ],
+      beats: [],
+      flags: [],
+    };
+  };
+
+  return {
+    rounds: [makeRound(1, 2000, 4200, true), makeRound(2, 6000, 2000, false)],
+    games: [{ seriesId: 'syn-lb-1', gameId: 'syn-g-1', map: 'quarry', patch: '11.04', winnerTeamId: 'syn-c9', teams: [{ id: 'syn-c9' }, { id: 'syn-opp' }] }],
+  };
+}
+
+export async function runLoopbackMacroQa() {
+  const t0 = Date.now();
+  const { rounds, games } = buildSyntheticLoopbackRounds();
+  const localSrv = createLocalServer({
+    host: '127.0.0.1',
+    port: 0,
+    preloadedRounds: rounds,
+    preloadedGames: games,
+    corpusDigest: 'synthetic-loopback-e2e',
+    scope: 'complete',
+  });
+  const { port } = await localSrv.listen();
+  const customServer = {
+    url: `http://127.0.0.1:${port}`,
+    close: () => localSrv.close(),
+  };
+
+  await withChromePage(async (page) => {
+    await page.goto(`${customServer.url}/`);
+    const info = await page.eval(() => ({
+      qa: window.__HALFSTEP_QA__?.getState?.() ?? null,
+      pill: document.getElementById('provenance-pill')?.textContent ?? null,
+      card: document.getElementById('inspector-card')?.textContent ?? null,
+      hasNonce: Boolean(document.querySelector('meta[name="halfstep-nonce"]')?.getAttribute('content')),
+    }));
+
+    assert.equal(info.qa.mode, 'local');
+    assert.equal(info.hasNonce, true, 'Loopback server must inject per-process nonce meta tag');
+    assert.equal(info.pill, 'Local licensed');
+    assert.match(info.card, /1\/2/);
+
+    // Hold Space compare in local loopback mode
+    await page.eval(() => document.getElementById('workbench').focus());
+    await page.keyEvent('keyDown', 'Space', ' ', 32);
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === true);
+    await page.keyEvent('keyUp', 'Space', ' ', 32);
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
+
+    assert.deepEqual(page.errors.console, [], `Loopback console errors: ${page.errors.console.join('; ')}`);
+    assert.deepEqual(page.errors.page, [], `Loopback page errors: ${page.errors.page.join('; ')}`);
+    assert.deepEqual(page.errors.http, [], `Loopback HTTP errors: ${page.errors.http.join('; ')}`);
+    assert.deepEqual(page.errors.external, [], `Loopback external calls: ${page.errors.external.join('; ')}`);
+
+    console.log(JSON.stringify({
+      tier: 'macro-loopback',
+      status: 'PASS',
+      mode: info.qa.mode,
+      durationMs: Date.now() - t0,
+      nonceInjected: info.hasNonce,
+    }, null, 2));
+  }, { width: 1440, height: 900, customServer });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

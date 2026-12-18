@@ -164,9 +164,11 @@ export function createCadCanvas(canvasEl, camera) {
     baseDirty = true;
   }
 
-  function ensureBase(mapDef, mode) {
+  function ensureBase(mapDef, state) {
+    const mode = state.mode;
     const camState = camera.getState();
-    const key = `${mode}|${mapDef?.id ?? 'local'}|${cssWidth}x${cssHeight}@${dpr}|${camState.zoom.toFixed(4)}|${camState.panX.toFixed(1)},${camState.panY.toFixed(1)}`;
+    const boundsKey = state.activeReplay?.round?.bounds ? JSON.stringify(state.activeReplay.round.bounds) : 'default';
+    const key = `${mode}|${mapDef?.id ?? state.query.map}|${boundsKey}|${cssWidth}x${cssHeight}@${dpr}|${camState.zoom.toFixed(4)}|${camState.panX.toFixed(1)},${camState.panY.toFixed(1)}`;
     if (!baseDirty && offscreen && key === lastKey) return;
 
     offscreen = createOffscreen(Math.round(cssWidth * dpr), Math.round(cssHeight * dpr));
@@ -405,7 +407,8 @@ export function createCadCanvas(canvasEl, camera) {
     const mainRound = state.activeReplay?.round;
     if (!mainRound) return;
     const indexedMain = getIndexed(mainRound, cachedIndexedMain);
-    const activeWeapon = state.query.weapons[0] || 'long-rifle';
+    const defaultWeapon = state.mode === 'local' ? 'operator' : 'long-rifle';
+    const activeWeapon = state.query.weapons[0] || defaultWeapon;
     const primarySpan = mainRound.spans.find((s) => s.weapon === activeWeapon) ?? mainRound.spans[0];
     const focalPlayerId = primarySpan?.player ?? mainRound.casts[0]?.ref?.subject ?? mainRound.actors[0]?.id;
 
@@ -547,7 +550,7 @@ export function createCadCanvas(canvasEl, camera) {
 
   function render(state, mapDef, tMs) {
     const t0 = performance.now();
-    ensureBase(mapDef, state.mode);
+    ensureBase(mapDef, state);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
