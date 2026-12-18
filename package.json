@@ -1,0 +1,22 @@
+{
+  "name": "halfstep",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Halfstep tactical review engine for VALORANT and Game Changers coaching preparation",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node local/cli.mjs serve --host 127.0.0.1",
+    "test": "node --test",
+    "guard": "node tools/guard.mjs --all",
+    "build:public": "node tools/build-public.mjs",
+    "pilot": "node local/cli.mjs pilot",
+    "verify:pilot": "node tools/verify-pilot.mjs",
+    "ingest": "node local/cli.mjs ingest --all --jobs 1",
+    "verify:corpus": "node tools/verify-corpus.mjs",
+    "bench": "node tools/bench.mjs"
+  }
+}

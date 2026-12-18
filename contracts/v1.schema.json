@@ -1,0 +1,658 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://halfstep.local/contracts/v1.schema.json",
+  "title": "Halfstep Deterministic JSON v1",
+  "oneOf": [
+    { "$ref": "#/$defs/View" },
+    { "$ref": "#/$defs/Replay" },
+    { "$ref": "#/$defs/ErrorEnvelope" }
+  ],
+  "$defs": {
+    "ID": {
+      "type": "string",
+      "minLength": 1
+    },
+    "NullableID": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "Int": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "NonNegInt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "NullableInt": {
+      "type": ["integer", "null"],
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "NullableNonNegInt": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "XY": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/Int" },
+        { "$ref": "#/$defs/Int" }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "NullableXY": {
+      "oneOf": [
+        { "$ref": "#/$defs/XY" },
+        { "type": "null" }
+      ]
+    },
+    "Vec3": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/Int" },
+        { "$ref": "#/$defs/Int" },
+        { "$ref": "#/$defs/Int" }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "NullableVec3": {
+      "oneOf": [
+        { "$ref": "#/$defs/Vec3" },
+        { "type": "null" }
+      ]
+    },
+    "Mode": {
+      "type": "string",
+      "enum": ["fiction", "local"]
+    },
+    "Side": {
+      "type": "string",
+      "enum": ["attacker", "defender"]
+    },
+    "Phase": {
+      "type": "string",
+      "enum": ["prep", "live", "postplant", "ended"]
+    },
+    "NullablePhase": {
+      "oneOf": [
+        { "$ref": "#/$defs/Phase" },
+        { "type": "null" }
+      ]
+    },
+    "Bin": {
+      "type": "string",
+      "enum": ["prep", "0-20", "20-40", "40+", "all"]
+    },
+    "Quality": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "gap_exceeded",
+        "missing_after",
+        "missing_before",
+        "missing_both",
+        "unmatched",
+        "invalid"
+      ]
+    },
+    "Query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "team",
+        "opponents",
+        "map",
+        "leagues",
+        "players",
+        "agents",
+        "comp",
+        "patches",
+        "sides",
+        "weapons",
+        "abilities",
+        "weaponScope",
+        "samePlayer",
+        "bin",
+        "phase",
+        "layer",
+        "cell",
+        "polygon",
+        "leadMs",
+        "model"
+      ],
+      "properties": {
+        "team": { "$ref": "#/$defs/ID" },
+        "opponents": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "map": { "$ref": "#/$defs/ID" },
+        "leagues": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "players": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "agents": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "comp": {
+          "type": "array",
+          "items": { "type": "array", "items": { "$ref": "#/$defs/ID" } }
+        },
+        "patches": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "sides": { "type": "array", "items": { "$ref": "#/$defs/Side" } },
+        "weapons": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "abilities": { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+        "weaponScope": { "type": "string", "enum": ["barrier", "ever", "contact"] },
+        "samePlayer": { "type": "boolean" },
+        "bin": { "$ref": "#/$defs/Bin" },
+        "phase": { "$ref": "#/$defs/NullablePhase" },
+        "layer": { "type": "string", "enum": ["origin", "estimate", "contact", "hold"] },
+        "cell": { "$ref": "#/$defs/NullableXY" },
+        "polygon": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/XY" },
+          "maxItems": 64
+        },
+        "leadMs": { "$ref": "#/$defs/NonNegInt" },
+        "model": { "$ref": "#/$defs/NullableID" }
+      }
+    },
+    "Ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "subject", "event", "ms", "ordinal"],
+      "properties": {
+        "round": { "$ref": "#/$defs/ID" },
+        "subject": { "$ref": "#/$defs/NullableID" },
+        "event": { "$ref": "#/$defs/NullableID" },
+        "ms": { "$ref": "#/$defs/Int" },
+        "ordinal": { "$ref": "#/$defs/NonNegInt" }
+      }
+    },
+    "NullableRef": {
+      "oneOf": [
+        { "$ref": "#/$defs/Ref" },
+        { "type": "null" }
+      ]
+    },
+    "Support": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "hits",
+        "eligible",
+        "observed",
+        "series",
+        "games",
+        "unknown",
+        "win",
+        "lowBp",
+        "highBp"
+      ],
+      "properties": {
+        "unit": { "type": "string", "enum": ["round", "holderRound", "playerRound"] },
+        "hits": { "$ref": "#/$defs/NonNegInt" },
+        "eligible": { "$ref": "#/$defs/NonNegInt" },
+        "observed": { "$ref": "#/$defs/NonNegInt" },
+        "series": { "$ref": "#/$defs/NonNegInt" },
+        "games": { "$ref": "#/$defs/NonNegInt" },
+        "unknown": { "$ref": "#/$defs/NonNegInt" },
+        "win": { "$ref": "#/$defs/NullableNonNegInt" },
+        "lowBp": { "$ref": "#/$defs/NullableInt" },
+        "highBp": { "$ref": "#/$defs/NullableInt" }
+      }
+    },
+    "Mark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "at", "cell", "stat", "evidence", "exceptions", "kind"],
+      "properties": {
+        "key": { "$ref": "#/$defs/ID" },
+        "at": { "$ref": "#/$defs/XY" },
+        "cell": { "$ref": "#/$defs/XY" },
+        "stat": { "$ref": "#/$defs/Support" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/Ref" } },
+        "exceptions": { "type": "array", "items": { "$ref": "#/$defs/Ref" } },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "origin",
+            "fan",
+            "estimate",
+            "impact",
+            "forward",
+            "deep",
+            "mixed",
+            "pixel",
+            "contact"
+          ]
+        }
+      }
+    },
+    "Pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["xy", "zMm", "viewPpm", "velocityMmS", "hz", "q"],
+      "properties": {
+        "xy": { "$ref": "#/$defs/NullableXY" },
+        "zMm": { "$ref": "#/$defs/NullableInt" },
+        "viewPpm": { "$ref": "#/$defs/NullableVec3" },
+        "velocityMmS": { "$ref": "#/$defs/NullableVec3" },
+        "hz": { "enum": [1, 5, null] },
+        "q": { "$ref": "#/$defs/Quality" }
+      }
+    },
+    "Zone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "center",
+        "r95Mm",
+        "rmseMm",
+        "nFit",
+        "nCal",
+        "nTest",
+        "level",
+        "reason"
+      ],
+      "properties": {
+        "model": { "$ref": "#/$defs/NullableID" },
+        "center": { "$ref": "#/$defs/NullableXY" },
+        "r95Mm": { "$ref": "#/$defs/NullableNonNegInt" },
+        "rmseMm": { "$ref": "#/$defs/NullableNonNegInt" },
+        "nFit": { "$ref": "#/$defs/NonNegInt" },
+        "nCal": { "$ref": "#/$defs/NonNegInt" },
+        "nTest": { "$ref": "#/$defs/NonNegInt" },
+        "level": {
+          "type": "string",
+          "enum": ["origin", "heuristic", "diagnostic", "promoted", "abstain"]
+        },
+        "reason": { "$ref": "#/$defs/NullableID" }
+      }
+    },
+    "Cast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "agent", "ability", "slot", "phase", "pose", "zone"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/Ref" },
+        "agent": { "$ref": "#/$defs/ID" },
+        "ability": { "$ref": "#/$defs/NullableID" },
+        "slot": { "$ref": "#/$defs/NullableID" },
+        "phase": { "$ref": "#/$defs/Phase" },
+        "pose": { "$ref": "#/$defs/Pose" },
+        "zone": { "$ref": "#/$defs/Zone" }
+      }
+    },
+    "Span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player", "agent", "weapon", "start", "end", "basis", "from"],
+      "properties": {
+        "player": { "$ref": "#/$defs/ID" },
+        "agent": { "$ref": "#/$defs/ID" },
+        "weapon": { "$ref": "#/$defs/ID" },
+        "start": { "$ref": "#/$defs/Int" },
+        "end": { "$ref": "#/$defs/Int" },
+        "basis": { "type": "string", "enum": ["barrier", "pickup", "carry", "uncertain"] },
+        "from": { "$ref": "#/$defs/NullableID" }
+      }
+    },
+    "Actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "team",
+        "agent",
+        "side",
+        "prepCredits",
+        "barrierCredits",
+        "loadout",
+        "items"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/ID" },
+        "team": { "$ref": "#/$defs/ID" },
+        "agent": { "$ref": "#/$defs/ID" },
+        "side": { "$ref": "#/$defs/Side" },
+        "prepCredits": { "$ref": "#/$defs/NullableNonNegInt" },
+        "barrierCredits": { "$ref": "#/$defs/NullableNonNegInt" },
+        "loadout": { "$ref": "#/$defs/NullableNonNegInt" },
+        "items": {
+          "oneOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/ID" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ms", "ordinal", "player", "xy", "alive", "gap"],
+      "properties": {
+        "ms": { "$ref": "#/$defs/Int" },
+        "ordinal": { "$ref": "#/$defs/NonNegInt" },
+        "player": { "$ref": "#/$defs/ID" },
+        "xy": { "$ref": "#/$defs/NullableXY" },
+        "alive": { "type": ["boolean", "null"] },
+        "gap": { "type": "boolean" }
+      }
+    },
+    "Beat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "type", "target", "source", "xy", "victim", "phase"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/Ref" },
+        "type": { "$ref": "#/$defs/ID" },
+        "target": { "$ref": "#/$defs/NullableID" },
+        "source": { "$ref": "#/$defs/NullableID" },
+        "xy": { "$ref": "#/$defs/NullableXY" },
+        "victim": { "$ref": "#/$defs/NullableXY" },
+        "phase": { "$ref": "#/$defs/Phase" }
+      }
+    },
+    "Round": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "series",
+        "session",
+        "game",
+        "segment",
+        "attempt",
+        "number",
+        "map",
+        "patch",
+        "bounds",
+        "start",
+        "end",
+        "winner",
+        "actors",
+        "casts",
+        "spans",
+        "samples",
+        "beats",
+        "flags"
+      ],
+      "properties": {
+        "key": { "$ref": "#/$defs/ID" },
+        "series": { "$ref": "#/$defs/ID" },
+        "session": { "$ref": "#/$defs/NonNegInt" },
+        "game": { "$ref": "#/$defs/ID" },
+        "segment": { "$ref": "#/$defs/ID" },
+        "attempt": { "$ref": "#/$defs/NonNegInt" },
+        "number": { "$ref": "#/$defs/NonNegInt" },
+        "map": { "$ref": "#/$defs/ID" },
+        "patch": { "$ref": "#/$defs/ID" },
+        "bounds": {
+          "type": "array",
+          "prefixItems": [
+            { "$ref": "#/$defs/XY" },
+            { "$ref": "#/$defs/XY" }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "start": { "$ref": "#/$defs/Int" },
+        "end": { "$ref": "#/$defs/Int" },
+        "winner": { "$ref": "#/$defs/NullableID" },
+        "actors": { "type": "array", "items": { "$ref": "#/$defs/Actor" } },
+        "casts": { "type": "array", "items": { "$ref": "#/$defs/Cast" } },
+        "spans": { "type": "array", "items": { "$ref": "#/$defs/Span" } },
+        "samples": { "type": "array", "items": { "$ref": "#/$defs/Sample" } },
+        "beats": { "type": "array", "items": { "$ref": "#/$defs/Beat" } },
+        "flags": { "type": "array", "items": { "$ref": "#/$defs/ID" } }
+      }
+    },
+    "Arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds", "wins", "series", "essMilli"],
+      "properties": {
+        "rounds": { "$ref": "#/$defs/NonNegInt" },
+        "wins": { "$ref": "#/$defs/NonNegInt" },
+        "series": { "$ref": "#/$defs/NonNegInt" },
+        "essMilli": { "$ref": "#/$defs/NullableNonNegInt" }
+      }
+    },
+    "Effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "atMs",
+        "policy",
+        "treated",
+        "control",
+        "rawBp",
+        "deltaBp",
+        "ciBp",
+        "status",
+        "reasons"
+      ],
+      "properties": {
+        "atMs": { "$ref": "#/$defs/Int" },
+        "policy": { "$ref": "#/$defs/ID" },
+        "treated": { "$ref": "#/$defs/Arm" },
+        "control": { "$ref": "#/$defs/Arm" },
+        "rawBp": { "$ref": "#/$defs/NullableInt" },
+        "deltaBp": { "$ref": "#/$defs/NullableInt" },
+        "ciBp": { "$ref": "#/$defs/NullableXY" },
+        "status": {
+          "type": "string",
+          "enum": ["insufficient", "observed", "adjusted", "randomized"]
+        },
+        "reasons": { "type": "array", "items": { "$ref": "#/$defs/ID" } }
+      }
+    },
+    "NullableEffect": {
+      "oneOf": [
+        { "$ref": "#/$defs/Effect" },
+        { "type": "null" }
+      ]
+    },
+    "Call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "action", "lane", "ms", "support", "exception", "effect"],
+      "properties": {
+        "rule": { "$ref": "#/$defs/ID" },
+        "action": { "$ref": "#/$defs/ID" },
+        "lane": { "$ref": "#/$defs/NullableID" },
+        "ms": { "$ref": "#/$defs/NullableInt" },
+        "support": { "$ref": "#/$defs/NullableRef" },
+        "exception": { "$ref": "#/$defs/NullableRef" },
+        "effect": { "$ref": "#/$defs/NullableEffect" }
+      }
+    },
+    "NullableCall": {
+      "oneOf": [
+        { "$ref": "#/$defs/Call" },
+        { "type": "null" }
+      ]
+    },
+    "Breakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bin",
+        "start",
+        "atRisk",
+        "observable",
+        "forward",
+        "deep",
+        "mixed",
+        "pixel",
+        "firstContact",
+        "medianContactMs"
+      ],
+      "properties": {
+        "bin": { "$ref": "#/$defs/Bin" },
+        "start": { "$ref": "#/$defs/NonNegInt" },
+        "atRisk": { "$ref": "#/$defs/NonNegInt" },
+        "observable": { "$ref": "#/$defs/NonNegInt" },
+        "forward": { "$ref": "#/$defs/NonNegInt" },
+        "deep": { "$ref": "#/$defs/NonNegInt" },
+        "mixed": { "$ref": "#/$defs/NonNegInt" },
+        "pixel": { "$ref": "#/$defs/NonNegInt" },
+        "firstContact": { "$ref": "#/$defs/NonNegInt" },
+        "medianContactMs": { "$ref": "#/$defs/NullableInt" }
+      }
+    },
+    "Shift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "n", "refs"],
+      "properties": {
+        "from": { "$ref": "#/$defs/NullableID" },
+        "to": { "$ref": "#/$defs/NullableID" },
+        "kind": { "type": "string", "enum": ["ally", "enemy", "ambiguous", "between"] },
+        "n": { "$ref": "#/$defs/NonNegInt" },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/Ref" } }
+      }
+    },
+    "Carrier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player", "agent", "n"],
+      "properties": {
+        "player": { "$ref": "#/$defs/ID" },
+        "agent": { "$ref": "#/$defs/ID" },
+        "n": { "$ref": "#/$defs/NonNegInt" }
+      }
+    },
+    "Weapon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "team",
+        "holder",
+        "carriers",
+        "rich",
+        "low",
+        "saved",
+        "withWin",
+        "withoutWin",
+        "windows",
+        "shifts",
+        "contacts",
+        "neverContact"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/ID" },
+        "team": { "$ref": "#/$defs/Support" },
+        "holder": { "$ref": "#/$defs/Support" },
+        "carriers": { "type": "array", "items": { "$ref": "#/$defs/Carrier" } },
+        "rich": { "$ref": "#/$defs/Support" },
+        "low": { "$ref": "#/$defs/Support" },
+        "saved": { "$ref": "#/$defs/Support" },
+        "withWin": { "$ref": "#/$defs/Support" },
+        "withoutWin": { "$ref": "#/$defs/Support" },
+        "windows": { "type": "array", "items": { "$ref": "#/$defs/Breakdown" } },
+        "shifts": { "type": "array", "items": { "$ref": "#/$defs/Shift" } },
+        "contacts": { "type": "array", "items": { "$ref": "#/$defs/Ref" } },
+        "neverContact": { "$ref": "#/$defs/NonNegInt" }
+      }
+    },
+    "MapRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["map", "matchN", "gameN", "wins", "picks", "bans", "patch", "setup"],
+      "properties": {
+        "map": { "$ref": "#/$defs/ID" },
+        "matchN": { "$ref": "#/$defs/NonNegInt" },
+        "gameN": { "$ref": "#/$defs/NonNegInt" },
+        "wins": { "$ref": "#/$defs/NonNegInt" },
+        "picks": { "$ref": "#/$defs/NullableNonNegInt" },
+        "bans": { "$ref": "#/$defs/NullableNonNegInt" },
+        "patch": { "$ref": "#/$defs/NullableID" },
+        "setup": { "$ref": "#/$defs/Support" }
+      }
+    },
+    "Exclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "n"],
+      "properties": {
+        "reason": { "$ref": "#/$defs/ID" },
+        "n": { "$ref": "#/$defs/NonNegInt" }
+      }
+    },
+    "View": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "mode",
+        "corpus",
+        "digest",
+        "revision",
+        "query",
+        "scope",
+        "marks",
+        "profiles",
+        "veto",
+        "call",
+        "exclusions"
+      ],
+      "properties": {
+        "v": { "const": 1 },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "corpus": { "$ref": "#/$defs/ID" },
+        "digest": { "$ref": "#/$defs/ID" },
+        "revision": { "$ref": "#/$defs/NonNegInt" },
+        "query": { "$ref": "#/$defs/Query" },
+        "scope": { "type": "string", "enum": ["partial", "complete"] },
+        "marks": { "type": "array", "items": { "$ref": "#/$defs/Mark" } },
+        "profiles": { "type": "array", "items": { "$ref": "#/$defs/Weapon" } },
+        "veto": { "type": "array", "items": { "$ref": "#/$defs/MapRow" } },
+        "call": { "$ref": "#/$defs/NullableCall" },
+        "exclusions": { "type": "array", "items": { "$ref": "#/$defs/Exclusion" } }
+      }
+    },
+    "Replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "mode", "corpus", "digest", "revision", "round"],
+      "properties": {
+        "v": { "const": 1 },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "corpus": { "$ref": "#/$defs/ID" },
+        "digest": { "$ref": "#/$defs/ID" },
+        "revision": { "$ref": "#/$defs/NonNegInt" },
+        "round": { "$ref": "#/$defs/Round" }
+      }
+    },
+    "ErrorEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "code", "revision", "retryable"],
+      "properties": {
+        "v": { "const": 1 },
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_QUERY",
+            "NO_DATA",
+            "INCOMPLETE",
+            "OUT_OF_SCOPE",
+            "EXPIRED",
+            "STALE",
+            "BUDGET",
+            "CORRUPT"
+          ]
+        },
+        "revision": { "$ref": "#/$defs/NonNegInt" },
+        "retryable": { "type": "boolean" }
+      }
+    }
+  }
+}
