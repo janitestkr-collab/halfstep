@@ -298,9 +298,13 @@ function maxWeightedSmd(features, w1, w0) {
       if (w0[i] > 0) v0 += w0[i] * (x - m0) ** 2;
     }
     const pooledSd = Math.sqrt((v1 / sw1 + v0 / sw0) / 2);
+    const meanDiff = Math.abs(m1 - m0);
     if (pooledSd > 1e-9) {
-      const smd = Math.abs(m1 - m0) / pooledSd;
+      const smd = meanDiff / pooledSd;
       if (smd > maxSmd) maxSmd = smd;
+    } else if (meanDiff > 1e-9) {
+      // Zero-variance separated constant arms have infinite standardized imbalance
+      return Infinity;
     }
   }
   return maxSmd;

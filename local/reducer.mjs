@@ -45,21 +45,59 @@ function projectGameState(g) {
   if ('started' in g) out.started = g.started;
   if ('finished' in g) out.finished = g.finished;
   if ('paused' in g) out.paused = g.paused;
-  if ('titleVersion' in g) out.titleVersion = g.titleVersion ? { name: g.titleVersion.name } : g.titleVersion;
-  if ('clock' in g) out.clock = g.clock ? { currentSeconds: g.clock.currentSeconds } : g.clock;
+  if ('titleVersion' in g) {
+    if (g.titleVersion && typeof g.titleVersion === 'object') {
+      const tv = {};
+      if ('name' in g.titleVersion) tv.name = g.titleVersion.name;
+      out.titleVersion = tv;
+    } else {
+      out.titleVersion = g.titleVersion;
+    }
+  }
+  if ('clock' in g) {
+    if (g.clock && typeof g.clock === 'object') {
+      const ck = {};
+      if ('currentSeconds' in g.clock) ck.currentSeconds = g.clock.currentSeconds;
+      out.clock = ck;
+    } else {
+      out.clock = g.clock;
+    }
+  }
   if ('map' in g) {
-    out.map = g.map
-      ? {
-          id: g.map.id,
-          name: g.map.name,
-          bounds: g.map.bounds
-            ? {
-                min: { x: g.map.bounds.min?.x, y: g.map.bounds.min?.y },
-                max: { x: g.map.bounds.max?.x, y: g.map.bounds.max?.y }
-              }
-            : null
+    if (g.map && typeof g.map === 'object') {
+      const mo = {};
+      if ('id' in g.map) mo.id = g.map.id;
+      if ('name' in g.map) mo.name = g.map.name;
+      if ('bounds' in g.map) {
+        if (g.map.bounds && typeof g.map.bounds === 'object') {
+          const bo = {};
+          if ('min' in g.map.bounds) {
+            bo.min =
+              g.map.bounds.min && typeof g.map.bounds.min === 'object'
+                ? {
+                    ...('x' in g.map.bounds.min ? { x: g.map.bounds.min.x } : {}),
+                    ...('y' in g.map.bounds.min ? { y: g.map.bounds.min.y } : {})
+                  }
+                : g.map.bounds.min;
+          }
+          if ('max' in g.map.bounds) {
+            bo.max =
+              g.map.bounds.max && typeof g.map.bounds.max === 'object'
+                ? {
+                    ...('x' in g.map.bounds.max ? { x: g.map.bounds.max.x } : {}),
+                    ...('y' in g.map.bounds.max ? { y: g.map.bounds.max.y } : {})
+                  }
+                : g.map.bounds.max;
+          }
+          mo.bounds = bo;
+        } else {
+          mo.bounds = g.map.bounds;
         }
-      : g.map;
+      }
+      out.map = mo;
+    } else {
+      out.map = g.map;
+    }
   }
   if (Array.isArray(g.teams)) {
     out.teams = g.teams.map((t) => {
@@ -74,25 +112,46 @@ function projectGameState(g) {
           const po = {};
           if ('id' in p) po.id = p.id;
           if ('character' in p) {
-            po.character = p.character ? { id: p.character.id, name: p.character.name } : p.character;
+            if (p.character && typeof p.character === 'object') {
+              const ch = {};
+              if ('id' in p.character) ch.id = p.character.id;
+              if ('name' in p.character) ch.name = p.character.name;
+              po.character = ch;
+            } else {
+              po.character = p.character;
+            }
           }
           if ('money' in p) po.money = p.money;
           if ('loadoutValue' in p) po.loadoutValue = p.loadoutValue;
           if ('alive' in p) po.alive = p.alive;
           if ('position' in p) {
-            po.position = p.position ? { x: p.position.x, y: p.position.y } : p.position;
+            if (p.position && typeof p.position === 'object') {
+              const pos = {};
+              if ('x' in p.position) pos.x = p.position.x;
+              if ('y' in p.position) pos.y = p.position.y;
+              po.position = pos;
+            } else {
+              po.position = p.position;
+            }
           }
           if ('inventory' in p) {
-            po.inventory =
-              p.inventory && Array.isArray(p.inventory.items)
-                ? {
-                    items: p.inventory.items.map((it) => ({
-                      id: it.id,
-                      name: it.name,
-                      quantity: it.quantity
-                    }))
-                  }
-                : p.inventory;
+            if (p.inventory && typeof p.inventory === 'object') {
+              const inv = {};
+              if ('items' in p.inventory) {
+                inv.items = Array.isArray(p.inventory.items)
+                  ? p.inventory.items.map((it) => {
+                      const io = {};
+                      if ('id' in it) io.id = it.id;
+                      if ('name' in it) io.name = it.name;
+                      if ('quantity' in it) io.quantity = it.quantity;
+                      return io;
+                    })
+                  : p.inventory.items;
+              }
+              po.inventory = inv;
+            } else {
+              po.inventory = p.inventory;
+            }
           }
           return po;
         });
@@ -217,9 +276,9 @@ function findGamePlayer(gameState, playerId) {
  * @param {string} itemId
  * @param {'drop' | 'pickup'} kind
  */
-function applyInventoryTransition(gameState, playerId, itemId, kind) {
+function applyInventoryTransition(gameState, playerId, itemId, kind, restoreItem = null) {
   const found = findGamePlayer(gameState, playerId);
-  if (!found) return false;
+  if (!found) return { applied: false, prevItem: null };
   const p = found.player;
   if (!p.inventory || !Array.isArray(p.inventory.items)) {
     p.inventory = { items: [] };
@@ -228,24 +287,29 @@ function applyInventoryTransition(gameState, playerId, itemId, kind) {
   const idx = items.findIndex((it) => it && String(it.id) === String(itemId));
   if (kind === 'drop') {
     if (idx >= 0) {
+      const prevItem = cloneJson(items[idx]);
       const curQty = typeof items[idx].quantity === 'number' ? items[idx].quantity : 1;
       if (curQty <= 1) {
         items.splice(idx, 1);
       } else {
         items[idx] = { ...items[idx], quantity: curQty - 1 };
       }
-      return true;
+      return { applied: true, prevItem };
     }
-    return false;
+    return { applied: false, prevItem: null };
   }
   // pickup
   if (idx >= 0) {
+    const prevItem = cloneJson(items[idx]);
     const curQty = typeof items[idx].quantity === 'number' ? items[idx].quantity : 0;
     items[idx] = { ...items[idx], quantity: curQty + 1 };
-  } else {
-    items.push({ id: String(itemId), name: String(itemId), quantity: 1, equipped: 1, stashed: 0 });
+    return { applied: true, prevItem };
   }
-  return true;
+  const inserted = restoreItem
+    ? { ...cloneJson(restoreItem), id: String(itemId), quantity: 1 }
+    : { id: String(itemId), name: String(itemId), quantity: 1, equipped: 1, stashed: 0 };
+  items.push(inserted);
+  return { applied: true, prevItem: null };
 }
 
 /**
@@ -825,7 +889,7 @@ export class SeriesReducer {
       const targetPos = ev.target?.state?.game?.position;
 
       if (totalDamage > 0) {
-        r.damages.push({
+        const dmgObj = {
           eventId: String(ev.id ?? ''),
           actorId,
           actorTeam,
@@ -844,7 +908,19 @@ export class SeriesReducer {
               : null,
           utcMs,
           ordinal,
-          phase: r.phase
+          phase: r.phase,
+          reversed: false
+        };
+        r.damages.push(dmgObj);
+        s.journal.recordForward({
+          scopeKey: r.key,
+          correlationId,
+          baseType: 'player-damaged-player',
+          actorId,
+          targetId,
+          ordinal,
+          factId: dmgObj.eventId,
+          payload: { dmgObj }
         });
       }
       return;
@@ -917,8 +993,9 @@ export class SeriesReducer {
       const itemId = String(ev.target?.id ?? '');
       const kind = evType === 'player-dropped-item' ? 'drop' : 'pickup';
       const pos = ev.actor?.state?.game?.position;
+      let invTransition = { applied: false, prevItem: null };
       if (gameState && actorId && itemId) {
-        applyInventoryTransition(gameState, actorId, itemId, kind);
+        invTransition = applyInventoryTransition(gameState, actorId, itemId, kind);
       }
       const wEv = {
         kind,
@@ -941,7 +1018,17 @@ export class SeriesReducer {
         targetId: itemId,
         ordinal,
         factId: wEv.eventId,
-        payload: { wEv }
+        payload: {
+          wEv,
+          invUndo: {
+            gameId: gameId ?? r.gameId,
+            playerId: actorId,
+            itemId,
+            kind,
+            applied: invTransition.applied,
+            prevItem: invTransition.prevItem
+          }
+        }
       });
       return;
     }
@@ -1069,6 +1156,16 @@ export class SeriesReducer {
     }
 
     if (res.status !== 'reversed' || !res.entry) {
+      if (
+        res.status === 'orphan' &&
+        (baseType === 'player-dropped-item' || baseType === 'player-pickedUp-item' || baseType === 'player-damaged-player') &&
+        s.activeRound &&
+        s.activeRound.key === scopeKey
+      ) {
+        s.activeRound.quarantined = true;
+        s.activeRound.flags.add('unrecoverable_inverse_quarantined');
+        this.addExclusion('unrecoverable_inverse_quarantined');
+      }
       return;
     }
 
@@ -1091,9 +1188,28 @@ export class SeriesReducer {
     } else if (baseType === 'player-used-ability') {
       const castObj = entry.payload?.castObj;
       if (castObj) castObj.reversed = true;
+    } else if (baseType === 'player-damaged-player') {
+      const dmgObj = entry.payload?.dmgObj;
+      if (dmgObj) dmgObj.reversed = true;
     } else if (baseType === 'player-dropped-item' || baseType === 'player-pickedUp-item') {
       const wEv = entry.payload?.wEv;
       if (wEv) wEv.reversed = true;
+      const invUndo = entry.payload?.invUndo;
+      if (invUndo && invUndo.applied) {
+        const curGameState =
+          Array.isArray(s.seriesState?.games)
+            ? s.seriesState.games.find((g) => String(g.id) === String(invUndo.gameId)) ?? null
+            : null;
+        const reverseKind = invUndo.kind === 'drop' ? 'pickup' : 'drop';
+        const reverted = curGameState
+          ? applyInventoryTransition(curGameState, invUndo.playerId, invUndo.itemId, reverseKind, invUndo.prevItem)
+          : { applied: false };
+        if (!reverted.applied && s.activeRound && s.activeRound.key === scopeKey) {
+          s.activeRound.quarantined = true;
+          s.activeRound.flags.add('unrecoverable_inventory_inverse');
+          this.addExclusion('unrecoverable_inventory_inverse');
+        }
+      }
     } else if (baseType === 'player-killed-player') {
       if (entry.payload?.killObj) entry.payload.killObj.reversed = true;
       if (entry.payload?.deathEv) entry.payload.deathEv.reversed = true;
@@ -1112,8 +1228,13 @@ export class SeriesReducer {
     if (!s || s.closed) return;
     s.closed = true;
 
-    const finalState = s.lastFullSeriesState ?? s.seriesState;
-    const sessionValid = finalState?.valid === true;
+    // Require an authoritative full seriesState snapshot; partial updates alone never finalize valid=true (§3.1)
+    const finalState = s.lastFullSeriesState;
+    const sessionValid = finalState !== null && finalState.valid === true;
+    if (finalState === null) {
+      s.flags.add('missing_full_series_state');
+      this.addExclusion('missing_full_series_state');
+    }
     const finalGamesById = new Map();
     if (Array.isArray(finalState?.games)) {
       for (const fg of finalState.games) {
@@ -1233,7 +1354,9 @@ export class SeriesReducer {
           });
         }
 
-        const activeDamages = r.damages.map((d) => ({ ...d, tMs: d.utcMs - r.freezeEndUtcMs }));
+        const activeDamages = r.damages
+          .filter((d) => !d.reversed)
+          .map((d) => ({ ...d, tMs: d.utcMs - r.freezeEndUtcMs }));
         const activeKills = r.kills
           .filter((k) => !k.reversed)
           .map((k) => ({ ...k, tMs: k.utcMs - r.freezeEndUtcMs }));
@@ -1284,6 +1407,13 @@ export class SeriesReducer {
       if (boundsGate.spatialDisabled) {
         g.flags.add('spatial_disabled_oob_gt_2pct');
         this.addExclusion('spatial_disabled_oob_gt_2pct');
+        for (const r of retainedRounds) {
+          r.spatialDisabled = true;
+          if (!r.flags.includes('spatial_disabled_oob_gt_2pct')) {
+            r.flags.push('spatial_disabled_oob_gt_2pct');
+            r.flags.sort();
+          }
+        }
       }
 
       committedGames.push({

@@ -308,7 +308,15 @@ export function evaluateImpactRows(rows, model) {
  * @param {{ counts?: [number, number, number] | null }} [opts]
  */
 export function splitSeriesChronologically(orderedSeriesIds, opts = {}) {
-  const total = orderedSeriesIds.length;
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const id of orderedSeriesIds ?? []) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+  const total = uniqueIds.length;
   let nFit;
   let nCal;
   if (opts.counts && opts.counts.length === 3) {
@@ -317,8 +325,8 @@ export function splitSeriesChronologically(orderedSeriesIds, opts = {}) {
     nFit = Math.floor(total * 0.6);
     nCal = Math.floor(total * 0.2);
   }
-  const fitSeries = new Set(orderedSeriesIds.slice(0, nFit));
-  const calSeries = new Set(orderedSeriesIds.slice(nFit, nFit + nCal));
-  const testSeries = new Set(orderedSeriesIds.slice(nFit + nCal));
+  const fitSeries = new Set(uniqueIds.slice(0, nFit));
+  const calSeries = new Set(uniqueIds.slice(nFit, nFit + nCal));
+  const testSeries = new Set(uniqueIds.slice(nFit + nCal));
   return { fitSeries, calSeries, testSeries };
 }

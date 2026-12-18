@@ -254,6 +254,17 @@ export function classifyAcquisitionSource(actor, weaponId, ctx = {}) {
 export function summarizeWeaponPossession(params) {
   const { rounds, teamId, side, weaponId } = params;
   const target = normalizeWeaponId(weaponId);
+  const isOpThreshold = target === 'operator';
+  const playerSet = Array.isArray(params.players) && params.players.length > 0 ? new Set(params.players) : null;
+  const agentSet =
+    Array.isArray(params.agents) && params.agents.length > 0
+      ? new Set(params.agents.map((a) => String(a).toLowerCase()))
+      : null;
+  const subjectMatches = (a) => {
+    if (playerSet && !playerSet.has(a.id)) return false;
+    if (agentSet && !agentSet.has(String(a.agent).toLowerCase())) return false;
+    return true;
+  };
 
   let eligibleTeamRounds = 0;
   let observedTeamRounds = 0;
@@ -349,8 +360,6 @@ export function summarizeWeaponPossession(params) {
             teamWeaponRounds++;
             totalWith++;
             if (won) winsWith++;
-            holderSeriesSet.add(r.seriesId);
-            holderGameSet.add(r.gameId);
           } else {
             totalWithout++;
             if (won) winsWithout++;
@@ -391,12 +400,15 @@ export function summarizeWeaponPossession(params) {
         }
 
         for (const a of teamActors) {
+          if (!subjectMatches(a)) continue;
           eligiblePlayerRounds++;
           const hasAtBarrier = hasWeapon(a.items, target);
           if (hasAtBarrier !== null) observedPlayerRounds++;
 
           if (hasAtBarrier === true) {
             holderExposureHits++;
+            holderSeriesSet.add(r.seriesId);
+            holderGameSet.add(r.gameId);
             const ck = `${a.id}\u0000${a.agent}`;
             let ce = carrierCounts.get(ck);
             if (!ce) {
@@ -416,29 +428,32 @@ export function summarizeWeaponPossession(params) {
             Number.isFinite(a.prepCredits)
           ) {
             const newlyHolding = hasAtBarrier === true;
-            if (a.prepCredits >= OP_TRIGGER_CREDITS) {
-              richEligible++;
-              if (newlyHolding) richNewHits++;
-            } else {
-              lowEligible++;
-              if (newlyHolding) lowNewHits++;
-            }
+            // $4,700 threshold applies strictly to Operator (§5.1.3)
+            if (isOpThreshold) {
+              if (a.prepCredits >= OP_TRIGGER_CREDITS) {
+                richEligible++;
+                if (newlyHolding) richNewHits++;
+              } else {
+                lowEligible++;
+                if (newlyHolding) lowNewHits++;
+              }
 
-            // Conservative "saved into range" proxy (§5.1.3):
-            // consecutive same half regulation, prior barrier credits >= 2000, prior loadout <= 2000,
-            // no prior Op exposure, current prep credits >= 4700
-            if (consecutiveSameHalf && a.prepCredits >= OP_TRIGGER_CREDITS) {
-              const prevInfo = prevPlayerBarrier.get(a.id);
-              if (
-                prevInfo &&
-                prevInfo.credits !== null &&
-                prevInfo.credits >= 2000 &&
-                prevInfo.loadout !== null &&
-                prevInfo.loadout <= 2000 &&
-                prevInfo.hadWeapon === false
-              ) {
-                savedEligible++;
-                if (newlyHolding) savedNewHits++;
+              // Conservative "saved into range" proxy (§5.1.3):
+              // consecutive same half regulation, prior barrier credits >= 2000, prior loadout <= 2000,
+              // no prior Op exposure, current prep credits >= 4700
+              if (consecutiveSameHalf && a.prepCredits >= OP_TRIGGER_CREDITS) {
+                const prevInfo = prevPlayerBarrier.get(a.id);
+                if (
+                  prevInfo &&
+                  prevInfo.credits !== null &&
+                  prevInfo.credits >= 2000 &&
+                  prevInfo.loadout !== null &&
+                  prevInfo.loadout <= 2000 &&
+                  prevInfo.hadWeapon === false
+                ) {
+                  savedEligible++;
+                  if (newlyHolding) savedNewHits++;
+                }
               }
             }
 
@@ -446,11 +461,11 @@ export function summarizeWeaponPossession(params) {
             const binStart = Math.floor(a.prepCredits / 500) * 500;
             let bin = creditBins.get(binStart);
             if (!bin) {
-              bin = { binStart, eligible: 0, newHits: 0 };
+              bin = { binStart, eligible: 0, hits: 0 };
               creditBins.set(binStart, bin);
             }
             bin.eligible++;
-            if (newlyHolding) bin.newHits++;
+            if (newlyHolding) bin.hits++;
           }
         }
       } else {

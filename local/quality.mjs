@@ -248,15 +248,17 @@ export function evaluateCastQuality(input) {
       before.offset_ms <= 0 &&
       after.offset_ms >= 0 &&
       after.offset_ms - before.offset_ms > 0;
+    const framesInRound = validBrackets && withinRound(before.offset_ms) && withinRound(after.offset_ms);
     const spanMs = validBrackets ? after.offset_ms - before.offset_ms : Infinity;
     const spanOk = !strictSpanCap || spanMs <= capMs;
     const hasPos = interp && isFiniteVec3(interp.position);
     const hasView = interp && isFiniteVec3(interp.view) && vec3Norm(interp.view) >= VIEW_NORM_EPS;
 
-    if (!validBrackets || !hasPos || !hasView || !spanOk) {
+    if (!validBrackets || !framesInRound || !hasPos || !hasView || !spanOk) {
+      const degradeQ = !spanOk || !framesInRound ? 'gap_exceeded' : 'invalid';
       return {
-        q: !spanOk ? 'gap_exceeded' : 'invalid',
-        pose: toCanonicalPose({ pos: null, view: null, vel: null, hz, q: !spanOk ? 'gap_exceeded' : 'invalid' }),
+        q: degradeQ,
+        pose: toCanonicalPose({ pos: null, view: null, vel: null, hz, q: degradeQ }),
         rawPosCm: null,
         rawView: null,
         rawVelCmS: null,
@@ -266,7 +268,13 @@ export function evaluateCastQuality(input) {
         outOfBounds: false,
         eligibleForHardHotspot: false,
         eligibleForFitting: false,
-        reason: !spanOk ? 'ok_span_exceeds_cap' : 'ok_pose_invalid'
+        reason: !validBrackets
+          ? 'ok_pose_invalid'
+          : !framesInRound
+            ? 'ok_frame_outside_round'
+            : !spanOk
+              ? 'ok_span_exceeds_cap'
+              : 'ok_pose_invalid'
       };
     }
 

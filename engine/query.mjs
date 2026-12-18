@@ -4,11 +4,12 @@
 import {
   CONTRACT_VERSION,
   canonicalizeQuery,
+  cmToMm,
   compareCodeUnits,
   computeQueryDigest
 } from '../contracts/canonical.mjs';
 import { validateQuery, validateView } from '../contracts/validate.mjs';
-import { computeCellIncidence } from './incidence.mjs';
+import { cellBoundsCm, computeCellIncidence } from './incidence.mjs';
 import { classifyAbility, orderUtilityCandidates } from './utility.mjs';
 import { hasWeapon, normalizeWeaponId, summarizeWeaponPossession } from './possession.mjs';
 import { summarizeAngleWindows } from './angles.mjs';
@@ -108,8 +109,8 @@ export function roundMatchesQuery(round, q, opts = {}) {
     if (!participantOk) return false;
   }
 
-  // Weapon filter (barrier | ever | contact) when explicitly filtering by weapons
-  if (skip !== 'weapons' && q.weapons.length > 0 && q.layer !== 'hold') {
+  // Weapon filter (barrier | ever | contact) applies consistently across all layers (§7.1)
+  if (skip !== 'weapons' && q.weapons.length > 0) {
     const weaponTargets = q.weapons.map(normalizeWeaponId);
     const matchingParticipants = teamActors.filter((a) => {
       const pOk = q.players.length === 0 || q.players.includes(a.id);
@@ -220,152 +221,370 @@ export function executeViewQuery(input) {
 
   // 1. Filter eligible rounds into an ordered bitset/list once
   const eligibleRounds = [];
+  const spatialDisabledGames = new Set();
   for (const r of input.rounds ?? []) {
     if (roundMatchesQuery(r, q)) {
       eligibleRounds.push(r);
-    }
-  }
-
-  // 2. Build cell incidence marks per ability (priority-ordered Placeable first unless manual filter, §4.1)
-  const targetAbilities = new Set(q.abilities.map((a) => a.toLowerCase()));
-  const abilityFilterActive = targetAbilities.size > 0;
-  const targetPlayers = new Set(q.players);
-  const targetAgents = new Set(q.agents.map((a) => a.toLowerCase()));
-
-  // Discover abilities present across eligible rounds (or requested abilities)
-  const abilitySet = new Set(q.abilities.map((a) => a.toLowerCase()));
-  if (!abilityFilterActive) {
-    for (const r of eligibleRounds) {
-      for (const c of r.casts ?? []) {
-        if (c.ability && c.teamId === q.team) {
-          abilitySet.add(String(c.ability).toLowerCase());
-        }
+      if (r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct')) {
+        spatialDisabledGames.add(String(r.gameId ?? r.key));
       }
     }
   }
 
-  const castMatchesTimeAndSubject = (cast, round) => {
-    if (cast.teamId !== q.team) return false;
-    const actor = (round.actors ?? []).find((a) => a.id === cast.actorId);
-    if (targetPlayers.size > 0 && !targetPlayers.has(cast.actorId)) return false;
-    if (targetAgents.size > 0 && (!actor || !targetAgents.has(String(actor.agent).toLowerCase()))) return false;
-    if (q.phase !== null && cast.phase !== q.phase) return false;
-    if (q.bin !== 'all') {
-      const cBin = cast.phase === 'prep' ? 'prep' : timeBinOf(cast.tMs);
-      if (cBin !== q.bin) return false;
-    }
-    return true;
-  };
-
-  const markCandidates = [];
-  for (const ab of abilitySet) {
-    const preparedRounds = eligibleRounds.map((r) => {
-      const teamLoadout = (r.actors ?? [])
-        .filter((a) => a.team === q.team && typeof a.loadout === 'number')
-        .reduce((acc, a) => acc + a.loadout, 0);
-
-      const qualifyingCasts = (r.casts ?? [])
-        .filter((c) => String(c.ability ?? '').toLowerCase() === ab && castMatchesTimeAndSubject(c, r))
-        .map((c) => ({
-          eventId: c.eventId,
-          actorId: c.actorId,
-          ability: ab,
-          tMs: c.tMs,
-          ordinal: c.ordinal,
-          xyCm: c.quality?.rawPosCm ?? null,
-          eligibleSpatial: Boolean(c.quality?.eligibleForHardHotspot && c.quality?.rawPosCm)
-        }));
-
-      return {
-        key: r.key,
-        seriesId: r.seriesId,
-        gameId: r.gameId,
-        patch: r.patch,
-        scheduledStart: r.scheduledStart,
-        teamLoadout,
-        winnerTeamId: r.winnerTeamId,
-        focalTeamId: q.team,
-        bounds: r.bounds,
-        qualifyingCasts
-      };
-    });
-
-    const inc = computeCellIncidence({
-      eligibleRounds: preparedRounds,
-      polygonMm: q.polygon
-    });
-
-    for (const cell of inc.cells) {
-      if (q.cell && (cell.cell[0] !== q.cell[0] || cell.cell[1] !== q.cell[1])) {
-        continue;
-      }
-      const meta = classifyAbility(ab);
-      const kind =
-        q.layer === 'estimate'
-          ? 'estimate'
-          : q.layer === 'contact'
-            ? 'contact'
-            : meta.tier === 1 && meta.directional
-              ? 'origin'
-              : 'origin';
-      markCandidates.push({
-        ability: ab,
-        quality: 'ok',
-        hits: cell.stat.hits,
-        series: cell.stat.series,
-        key: `${ab}:${cell.key}`,
-        mark: {
-          key: `${ab}:${cell.key}`,
-          at: cell.atMm,
-          cell: cell.cell,
-          stat: cell.stat,
-          evidence: cell.evidence,
-          exceptions: cell.exceptions,
-          kind
-        }
-      });
-    }
-  }
-
-  const orderedMarks = orderUtilityCandidates(markCandidates, {
-    manualAbilities: q.abilities
-  }).map((c) => c.mark);
-
-  // 3. Build Weapon profiles (Operator & Odin default, or requested weapons; always all 3 time bins per §8.2)
+  // 2. Build Weapon profiles first so hold/contact layers derive marks strictly from weapon holders & contacts
   const profileWeapons = q.weapons.length > 0 ? q.weapons.map(normalizeWeaponId) : ['operator', 'odin'];
   const sideForProfile = q.sides.length === 1 ? q.sides[0] : null;
-  const profiles = profileWeapons.map((wId) => {
+  const profileDetails = profileWeapons.map((wId) => {
     const poss = summarizeWeaponPossession({
       rounds: eligibleRounds,
       teamId: q.team,
       side: sideForProfile,
-      weaponId: wId
+      weaponId: wId,
+      players: q.players,
+      agents: q.agents,
+      samePlayer: q.samePlayer,
+      weaponScope: q.weaponScope
     });
     const ang = summarizeAngleWindows({
       rounds: eligibleRounds,
       teamId: q.team,
       side: sideForProfile ?? 'defender',
       weaponId: wId,
+      players: q.players,
+      agents: q.agents,
+      weaponScope: q.weaponScope,
       locationCell: q.cell,
       locationPolygonMm: q.polygon
     });
 
     return {
-      id: wId,
-      team: poss.team,
-      holder: poss.holder,
-      carriers: poss.carriers,
-      rich: poss.rich,
-      low: poss.low,
-      saved: poss.saved,
-      withWin: poss.withWin,
-      withoutWin: poss.withoutWin,
-      windows: ang.windows,
-      shifts: poss.shifts,
-      contacts: ang.contacts,
-      neverContact: ang.neverContact
+      profile: {
+        id: wId,
+        team: poss.team,
+        holder: poss.holder,
+        carriers: poss.carriers,
+        rich: poss.rich,
+        low: poss.low,
+        saved: poss.saved,
+        withWin: poss.withWin,
+        withoutWin: poss.withoutWin,
+        windows: ang.windows,
+        shifts: poss.shifts,
+        contacts: ang.contacts,
+        neverContact: ang.neverContact,
+        creditBins: poss.creditBins
+      },
+      ang
     };
   });
+  const profiles = profileDetails.map((d) => d.profile);
+
+  // Merge exclusions (preserve incoming + record spatial quarantine / unpromoted estimate hold reason)
+  const exMap = new Map();
+  for (const ex of input.exclusions ?? []) {
+    if (ex && ex.reason && Number.isSafeInteger(ex.n) && ex.n >= 0) {
+      exMap.set(ex.reason, (exMap.get(ex.reason) ?? 0) + ex.n);
+    }
+  }
+  if (spatialDisabledGames.size > 0 && !exMap.has('spatial_disabled_oob_gt_2pct')) {
+    exMap.set('spatial_disabled_oob_gt_2pct', spatialDisabledGames.size);
+  }
+
+  // 3. Build layer-specific marks (NEVER reuse utility casts for hold, contact, or unpromoted estimate!)
+  let orderedMarks = [];
+
+  if (q.layer === 'origin') {
+    const targetAbilities = new Set(q.abilities.map((a) => a.toLowerCase()));
+    const abilityFilterActive = targetAbilities.size > 0;
+    const targetPlayers = new Set(q.players);
+    const targetAgents = new Set(q.agents.map((a) => a.toLowerCase()));
+
+    const abilitySet = new Set(q.abilities.map((a) => a.toLowerCase()));
+    if (!abilityFilterActive) {
+      for (const r of eligibleRounds) {
+        for (const c of r.casts ?? []) {
+          if (c.ability && c.teamId === q.team) {
+            abilitySet.add(String(c.ability).toLowerCase());
+          }
+        }
+      }
+    }
+
+    const castMatchesTimeAndSubject = (cast, round) => {
+      if (cast.teamId !== q.team) return false;
+      const actor = (round.actors ?? []).find((a) => a.id === cast.actorId);
+      if (targetPlayers.size > 0 && !targetPlayers.has(cast.actorId)) return false;
+      if (targetAgents.size > 0 && (!actor || !targetAgents.has(String(actor.agent).toLowerCase()))) return false;
+      if (q.phase !== null && cast.phase !== q.phase) return false;
+      if (q.bin !== 'all') {
+        const cBin = cast.phase === 'prep' ? 'prep' : timeBinOf(cast.tMs);
+        if (cBin !== q.bin) return false;
+      }
+      return true;
+    };
+
+    const markCandidates = [];
+    for (const ab of abilitySet) {
+      const preparedRounds = eligibleRounds.map((r) => {
+        const spatialDisabled = Boolean(r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct'));
+        const teamLoadout = (r.actors ?? [])
+          .filter((a) => a.team === q.team && typeof a.loadout === 'number')
+          .reduce((acc, a) => acc + a.loadout, 0);
+
+        const qualifyingCasts = (r.casts ?? [])
+          .filter((c) => String(c.ability ?? '').toLowerCase() === ab && castMatchesTimeAndSubject(c, r))
+          .map((c) => ({
+            eventId: c.eventId,
+            actorId: c.actorId,
+            ability: ab,
+            tMs: c.tMs,
+            ordinal: c.ordinal,
+            xyCm: spatialDisabled ? null : (c.quality?.rawPosCm ?? null),
+            eligibleSpatial: !spatialDisabled && Boolean(c.quality?.eligibleForHardHotspot && c.quality?.rawPosCm)
+          }));
+
+        return {
+          key: r.key,
+          seriesId: r.seriesId,
+          gameId: r.gameId,
+          patch: r.patch,
+          scheduledStart: r.scheduledStart,
+          teamLoadout,
+          winnerTeamId: r.winnerTeamId,
+          focalTeamId: q.team,
+          bounds: r.bounds,
+          qualifyingCasts
+        };
+      });
+
+      const inc = computeCellIncidence({
+        eligibleRounds: preparedRounds,
+        polygonMm: q.polygon
+      });
+
+      for (const cell of inc.cells) {
+        if (q.cell && (cell.cell[0] !== q.cell[0] || cell.cell[1] !== q.cell[1])) {
+          continue;
+        }
+        const meta = classifyAbility(ab);
+        const kind = meta.tier === 1 && meta.directional ? 'origin' : 'origin';
+        markCandidates.push({
+          ability: ab,
+          quality: 'ok',
+          hits: cell.stat.hits,
+          series: cell.stat.series,
+          key: `${ab}:${cell.key}`,
+          mark: {
+            key: `${ab}:${cell.key}`,
+            at: cell.atMm,
+            cell: cell.cell,
+            stat: cell.stat,
+            evidence: cell.evidence,
+            exceptions: cell.exceptions,
+            kind
+          }
+        });
+      }
+    }
+
+    orderedMarks = orderUtilityCandidates(markCandidates, {
+      manualAbilities: q.abilities
+    }).map((c) => c.mark);
+  } else if (q.layer === 'hold') {
+    const requestedBins = q.bin === '0-20' || q.bin === '20-40' || q.bin === '40+' ? [q.bin] : ['0-20', '20-40', '40+'];
+    const holdMarks = [];
+    for (const detail of profileDetails) {
+      const wId = detail.profile.id;
+      for (const binId of requestedBins) {
+        const winRow = detail.profile.windows.find((w) => w.bin === binId);
+        if (!winRow || winRow.observable === 0) continue;
+        const binObs = detail.ang.holdObservations.filter((o) => o.bin === binId);
+        if (binObs.length === 0) continue;
+
+        // Group observations by canonical cell so each cell emits a truthful holder-derived mark
+        const byCell = new Map();
+        for (const obs of binObs) {
+          const cKey = `${obs.cell[0]},${obs.cell[1]}`;
+          let b = byCell.get(cKey);
+          if (!b) {
+            b = { cell: obs.cell, bounds: obs.bounds, entries: [] };
+            byCell.set(cKey, b);
+          }
+          b.entries.push(obs);
+        }
+
+        for (const [cKey, bucket] of byCell.entries()) {
+          const forwardEntries = bucket.entries.filter((e) => e.label === 'forward');
+          const pixelEntries = bucket.entries.filter((e) => e.pixel);
+          const deepEntries = bucket.entries.filter((e) => e.label === 'deep');
+          let kind = 'mixed';
+          let positive = bucket.entries;
+          if (forwardEntries.length > 0) {
+            kind = 'forward';
+            positive = forwardEntries;
+          } else if (pixelEntries.length > 0) {
+            kind = 'pixel';
+            positive = pixelEntries;
+          } else if (deepEntries.length > 0) {
+            kind = 'deep';
+            positive = deepEntries;
+          }
+
+          // Deduplicate positive units by (roundKey, playerId)
+          const posByUnit = new Map();
+          for (const e of positive) {
+            const uk = `${e.roundKey}\u0000${e.playerId}`;
+            if (!posByUnit.has(uk)) posByUnit.set(uk, e);
+          }
+          const posList = Array.from(posByUnit.values()).sort((a, b) =>
+            compareCodeUnits(`${a.roundKey}\u0000${a.playerId}`, `${b.roundKey}\u0000${b.playerId}`)
+          );
+
+          const excList = [];
+          const seenExc = new Set();
+          for (const e of binObs) {
+            const uk = `${e.roundKey}\u0000${e.playerId}`;
+            if (posByUnit.has(uk) || seenExc.has(uk)) continue;
+            seenExc.add(uk);
+            excList.push(e);
+          }
+          excList.sort((a, b) =>
+            compareCodeUnits(`${a.roundKey}\u0000${a.playerId}`, `${b.roundKey}\u0000${b.playerId}`)
+          );
+
+          const cb = cellBoundsCm(bucket.cell, bucket.bounds);
+          const seriesSet = new Set(posList.map((e) => e.seriesId));
+          const gameSet = new Set(posList.map((e) => e.gameId));
+          const wins = posList.filter((e) => e.won).length;
+          const eligible = winRow.start;
+          const observed = winRow.observable;
+
+          holdMarks.push({
+            key: `hold:${wId}:${binId}:${cKey}`,
+            at: [cmToMm(cb.center.x), cmToMm(cb.center.y)],
+            cell: bucket.cell,
+            stat: {
+              unit: 'holderRound',
+              hits: posList.length,
+              eligible,
+              observed,
+              series: seriesSet.size,
+              games: gameSet.size,
+              unknown: Math.max(0, eligible - observed),
+              win: wins,
+              lowBp: null,
+              highBp: null
+            },
+            evidence: posList.map((e) => ({
+              round: e.roundKey,
+              subject: e.playerId,
+              event: null,
+              ms: e.ms,
+              ordinal: e.ordinal
+            })),
+            exceptions: excList.map((e) => ({
+              round: e.roundKey,
+              subject: e.playerId,
+              event: null,
+              ms: e.ms,
+              ordinal: e.ordinal
+            })),
+            kind
+          });
+        }
+      }
+    }
+    const kindPriority = { forward: 0, pixel: 1, deep: 2, mixed: 3 };
+    holdMarks.sort((a, b) => {
+      const ka = kindPriority[a.kind] ?? 9;
+      const kb = kindPriority[b.kind] ?? 9;
+      if (ka !== kb) return ka - kb;
+      if (a.stat.hits !== b.stat.hits) return b.stat.hits - a.stat.hits;
+      if (a.stat.series !== b.stat.series) return b.stat.series - a.stat.series;
+      return compareCodeUnits(a.key, b.key);
+    });
+    orderedMarks = holdMarks;
+  } else if (q.layer === 'contact') {
+    const requestedBins = q.bin === '0-20' || q.bin === '20-40' || q.bin === '40+' ? new Set([q.bin]) : null;
+    const contactMarks = [];
+    for (const detail of profileDetails) {
+      const wId = detail.profile.id;
+      const winStart = detail.profile.windows[0]?.start ?? 0;
+      const events = detail.ang.contactEvents.filter((e) => !requestedBins || requestedBins.has(e.bin));
+      if (events.length === 0) continue;
+
+      const byCell = new Map();
+      for (const ev of events) {
+        const cKey = `${ev.cell[0]},${ev.cell[1]}`;
+        let b = byCell.get(cKey);
+        if (!b) {
+          b = { cell: ev.cell, bounds: ev.bounds, entries: [] };
+          byCell.set(cKey, b);
+        }
+        b.entries.push(ev);
+      }
+
+      for (const [cKey, bucket] of byCell.entries()) {
+        const posByUnit = new Map();
+        for (const e of bucket.entries) {
+          const uk = `${e.roundKey}\u0000${e.playerId}`;
+          if (!posByUnit.has(uk)) posByUnit.set(uk, e);
+        }
+        const posList = Array.from(posByUnit.values()).sort((a, b) =>
+          compareCodeUnits(`${a.roundKey}\u0000${a.playerId}`, `${b.roundKey}\u0000${b.playerId}`)
+        );
+        const excList = events.filter((e) => !posByUnit.has(`${e.roundKey}\u0000${e.playerId}`));
+        const cb = cellBoundsCm(bucket.cell, bucket.bounds);
+        const seriesSet = new Set(posList.map((e) => e.seriesId));
+        const gameSet = new Set(posList.map((e) => e.gameId));
+        const wins = posList.filter((e) => e.won).length;
+        const observed = Math.max(posList.length, events.length);
+        const eligible = Math.max(winStart, observed);
+
+        contactMarks.push({
+          key: `contact:${wId}:${cKey}`,
+          at: [cmToMm(cb.center.x), cmToMm(cb.center.y)],
+          cell: bucket.cell,
+          stat: {
+            unit: 'holderRound',
+            hits: posList.length,
+            eligible,
+            observed,
+            series: seriesSet.size,
+            games: gameSet.size,
+            unknown: Math.max(0, eligible - observed),
+            win: wins,
+            lowBp: null,
+            highBp: null
+          },
+          evidence: posList.map((e) => ({
+            round: e.roundKey,
+            subject: e.playerId,
+            event: e.eventId ?? null,
+            ms: e.ms,
+            ordinal: e.ordinal
+          })),
+          exceptions: excList.map((e) => ({
+            round: e.roundKey,
+            subject: e.playerId,
+            event: e.eventId ?? null,
+            ms: e.ms,
+            ordinal: e.ordinal
+          })),
+          kind: 'contact'
+        });
+      }
+    }
+    contactMarks.sort((a, b) => {
+      if (a.stat.hits !== b.stat.hits) return b.stat.hits - a.stat.hits;
+      return compareCodeUnits(a.key, b.key);
+    });
+    orderedMarks = contactMarks;
+  } else if (q.layer === 'estimate') {
+    // Unpromoted impact estimation NEVER falls back to utility cast origins (§4.3)
+    orderedMarks = [];
+    exMap.set('impact_estimate_withheld_unpromoted', eligibleRounds.length);
+  }
 
   // 4. Build Bo3/Bo5 veto table
   const veto = buildVetoTable({
@@ -374,12 +593,12 @@ export function executeViewQuery(input) {
     teamId: q.team
   });
 
-  // 5. Build deterministic coaching Call
+  // 5. Build deterministic coaching Call (rehearsalComp kept strictly separate from opponent q.comp)
   const primaryProfile = profiles.find((p) => p.team.hits > 0) ?? profiles[0] ?? null;
   const call = buildPracticeCall({
     topMark: orderedMarks[0] ?? null,
     weaponProfile: q.layer === 'hold' || q.layer === 'contact' ? primaryProfile : null,
-    selectedComp: q.comp[0] ?? [],
+    selectedComp: Array.isArray(input.rehearsalComp) ? input.rehearsalComp : [],
     leadMs: q.leadMs,
     selfScout: input.selfScout ?? false
   });
@@ -396,8 +615,8 @@ export function executeViewQuery(input) {
     profiles,
     veto,
     call,
-    exclusions: (input.exclusions ?? [])
-      .slice()
+    exclusions: Array.from(exMap.entries())
+      .map(([reason, n]) => ({ reason, n }))
       .sort((a, b) => compareCodeUnits(a.reason, b.reason))
   };
 

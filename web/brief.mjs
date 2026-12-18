@@ -17,19 +17,24 @@ export function renderPrintBrief(container, state) {
   container.replaceChildren();
 
   const view = state.view;
-  if (!view) return;
+  if (!view || state.error?.code === 'EXPIRED') return;
 
   const isFiction = state.mode === 'fiction';
   const mark = view.marks.find((m) => m.key === state.selectedMarkKey) ?? view.marks[0];
-  const weapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || 'long-rifle')) ?? view.profiles[0];
+  const defaultWeapon = isFiction ? 'long-rifle' : 'operator';
+  const weapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || defaultWeapon)) ?? view.profiles[0];
 
   const header = el('div', 'brief-header');
   const titleBlock = el('div', 'brief-title-block');
   titleBlock.append(
     el('h2', 'brief-title', 'Halfstep Practice Call Brief'),
-    el('p', 'brief-subtitle', `Squad: ${state.query.team} | Map: ${state.query.map} | Side: ${state.query.sides.join(', ')}`)
+    el('p', 'brief-subtitle', `Squad: ${state.query.team} | Map: ${state.query.map} | Side: ${state.query.sides.join(', ')} | Scope: ${view.scope}`)
   );
-  const badge = el('span', 'brief-watermark', isFiction ? 'Synthetic example' : 'Authorized local analysis');
+  const badge = el(
+    'span',
+    'brief-watermark',
+    isFiction ? 'Synthetic example' : (view.scope === 'partial' ? 'Authorized local analysis (partial)' : 'Authorized local analysis')
+  );
   header.append(titleBlock, badge);
 
   const decisionBox = el('section', 'brief-section');

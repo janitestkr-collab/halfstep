@@ -4,6 +4,7 @@
 
 export function createAccessController({ liveEl, onStepTime, onStepEvent, onTogglePlay, onEscape, onFit }) {
   let lastTriggerEl = null;
+  let lastFocusSelector = null;
 
   function announce(message) {
     if (!liveEl || !message) return;
@@ -19,14 +20,29 @@ export function createAccessController({ liveEl, onStepTime, onStepEvent, onTogg
   }
 
   function rememberFocus(triggerEl) {
-    lastTriggerEl = triggerEl || document.activeElement;
+    const el = triggerEl || document.activeElement;
+    lastTriggerEl = el;
+    if (el && el.id) {
+      lastFocusSelector = `#${el.id}`;
+    } else if (el?.dataset?.focusId) {
+      lastFocusSelector = `[data-focus-id="${el.dataset.focusId}"]`;
+    } else {
+      lastFocusSelector = null;
+    }
   }
 
   function restoreFocus() {
-    if (lastTriggerEl && typeof lastTriggerEl.focus === 'function') {
-      lastTriggerEl.focus();
-      lastTriggerEl = null;
+    let target = null;
+    if (lastTriggerEl && lastTriggerEl.isConnected && typeof lastTriggerEl.focus === 'function') {
+      target = lastTriggerEl;
+    } else if (lastFocusSelector && typeof document !== 'undefined') {
+      target = document.querySelector(lastFocusSelector);
     }
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+    lastTriggerEl = null;
+    lastFocusSelector = null;
   }
 
   function focusFirst(containerEl) {

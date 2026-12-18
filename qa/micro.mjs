@@ -78,6 +78,41 @@ export async function runMicroQa() {
       }
     }
 
+    // Mobile 360x800 navigation parity (P1-11) & dynamic card Escape focus restoration (P2-4)
+    await page.setViewport(360, 800);
+    await page.sleep(160);
+    await page.eval(() => document.getElementById('btn-watch-round')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('8/10'));
+    await page.sleep(120);
+
+    // Focus Evidence and Economy button inside dynamically re-rendered card, open drawer, press Escape -> focus restores!
+    await page.eval(() => {
+      const btn = document.querySelector('[data-focus-id="card-evidence-economy"]');
+      btn.focus();
+      btn.click();
+    });
+    await page.waitFor(() => !document.getElementById('inspect-drawer').hidden);
+    await page.keyEvent('keyDown', 'Escape', 'Escape', 27);
+    await page.waitFor(() => document.getElementById('inspect-drawer').hidden);
+    const restoredFocusId = await page.eval(() => document.activeElement?.dataset?.focusId ?? document.activeElement?.tagName);
+    assert.equal(restoredFocusId, 'card-evidence-economy', 'Escape must restore focus to re-rendered Evidence and Economy button at 360px');
+
+    // Return from Holds -> Setup Origins -> Impact QA -> Reset without reload at 360px
+    await page.eval(() => document.querySelector('[data-mobile-layer-btn="origin"]')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
+    await page.eval(() => document.querySelector('[data-mobile-layer-btn="estimate"]')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('10.0 m'));
+    await page.eval(() => document.querySelector('[data-mobile-reset-btn]')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
+
+    // Also verify 390x844 Watch round -> return to Setup Origins without reload
+    await page.setViewport(390, 844);
+    await page.sleep(120);
+    await page.eval(() => document.getElementById('btn-watch-round')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('8/10'));
+    await page.eval(() => document.querySelector('[data-mobile-layer-btn="origin"]')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
+
     // Keyboard-only timeline step (+1s / -1s) and Escape focus restoration on Inspect drawer
     await page.setViewport(1440, 900);
     await page.eval(() => document.getElementById('workbench').focus());

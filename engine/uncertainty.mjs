@@ -76,25 +76,62 @@ export function evaluatePromotionGate(input) {
   const reps = input.bootstrapReps ?? DEFAULT_BOOTSTRAP_REPS;
   const seed = input.bootstrapSeed ?? DEFAULT_BOOTSTRAP_SEED;
 
-  const fitSeries = new Set((fitRows ?? []).map((r) => r.seriesId)).size;
-  const calSeries = new Set((calEval?.residuals ?? []).map((r) => r.seriesId)).size;
-  const testSeries = new Set((testEval?.residuals ?? []).map((r) => r.seriesId)).size;
+  const fitSeriesSet = new Set((fitRows ?? []).map((r) => r.seriesId));
+  const calSeriesSet = new Set((calEval?.residuals ?? []).map((r) => r.seriesId));
+  const testSeriesSet = new Set((testEval?.residuals ?? []).map((r) => r.seriesId));
+  const fitSeries = fitSeriesSet.size;
+  const calSeries = calSeriesSet.size;
+  const testSeries = testSeriesSet.size;
+
+  let hasSeriesOverlap = false;
+  for (const sid of fitSeriesSet) {
+    if (calSeriesSet.has(sid) || testSeriesSet.has(sid)) {
+      hasSeriesOverlap = true;
+      break;
+    }
+  }
+  if (!hasSeriesOverlap) {
+    for (const sid of calSeriesSet) {
+      if (testSeriesSet.has(sid)) {
+        hasSeriesOverlap = true;
+        break;
+      }
+    }
+  }
 
   const nFit = fitRows?.length ?? 0;
   const nCal = calEval?.n ?? 0;
   const nTest = testEval?.n ?? 0;
 
-  const r95 = computeCalibrationRadius((calEval?.residuals ?? []).map((r) => r.hybridErrM), 0.95);
-  const r80 = computeCalibrationRadius((calEval?.residuals ?? []).map((r) => r.hybridErrM), 0.80);
-  const seriesR95 = computeSeriesLevelRadius(calEval?.residuals ?? [], 0.95);
+  const calResiduals = calEval?.residuals ?? [];
+  const testResiduals = testEval?.residuals ?? [];
 
-  let testInsideR95 = 0;
-  if (r95.radiusM !== null) {
-    for (const r of testEval?.residuals ?? []) {
-      if (r.hybridErrM <= r95.radiusM) testInsideR95++;
+  const evaluateCandidateCalibration = (errField) => {
+    const r95 = computeCalibrationRadius(
+      calResiduals.map((r) => r[errField]),
+      0.95
+    );
+    const r80 = computeCalibrationRadius(
+      calResiduals.map((r) => r[errField]),
+      0.80
+    );
+    const seriesR95 = computeSeriesLevelRadius(
+      calResiduals.map((r) => ({ seriesId: r.seriesId, hybridErrM: r[errField] })),
+      0.95
+    );
+    let testInsideR95 = 0;
+    if (r95.radiusM !== null) {
+      for (const r of testResiduals) {
+        if (r[errField] <= r95.radiusM) testInsideR95++;
+      }
     }
-  }
-  const empiricalCoverage = nTest > 0 && r95.radiusM !== null ? testInsideR95 / nTest : null;
+    const empiricalCoverage = nTest > 0 && r95.radiusM !== null ? testInsideR95 / nTest : null;
+    return { r95, r80, seriesR95, testInsideR95, empiricalCoverage };
+  };
+
+  const hybridCal = evaluateCandidateCalibration('hybridErrM');
+  const rayCal = evaluateCandidateCalibration('rayErrM');
+
   const totalEligibleTest = nTest + (testEval?.abstentions ?? 0);
   const abstentionRate = totalEligibleTest > 0 ? (testEval?.abstentions ?? 0) / totalEligibleTest : 0;
 
@@ -109,7 +146,6 @@ export function evaluatePromotionGate(input) {
       : null;
 
   // Paired series bootstrap for (rayRmse - hybridRmse) and (originRmse - rayRmse)
-  const testResiduals = testEval?.residuals ?? [];
   const bySeries = new Map();
   for (const r of testResiduals) {
     let list = bySeries.get(r.seriesId);
@@ -151,12 +187,11 @@ export function evaluatePromotionGate(input) {
 
   const reasons = [];
   if (isPilotData) reasons.push('pilot_data_cannot_promote');
+  if (hasSeriesOverlap) reasons.push('series_split_overlap');
   if (nFit < 50) reasons.push('n_fit_lt_50');
   if (nCal < 39) reasons.push('n_cal_lt_39');
   if (nTest < 40) reasons.push('n_test_lt_40');
   if (fitSeries < 5 || calSeries < 5 || testSeries < 5) reasons.push('series_lt_5_in_split');
-  if (r95.radiusM === null) reasons.push('r95_unavailable');
-  if (empiricalCoverage === null || empiricalCoverage < 0.9) reasons.push('coverage_lt_90pct');
   if (abstentionRate > 0.1) reasons.push('abstention_gt_10pct');
 
   const baseChecksPass = reasons.length === 0;
@@ -171,14 +206,35 @@ export function evaluatePromotionGate(input) {
     rayVsOriginBoot.low !== null &&
     rayVsOriginBoot.low > 0;
 
+  const hybridCalOk =
+    hybridCal.r95.radiusM !== null &&
+    hybridCal.empiricalCoverage !== null &&
+    hybridCal.empiricalCoverage >= 0.9;
+  const rayCalOk =
+    rayCal.r95.radiusM !== null &&
+    rayCal.empiricalCoverage !== null &&
+    rayCal.empiricalCoverage >= 0.9;
+
   let promotedModel = null;
-  if (baseChecksPass && hybridBeatsRay) {
+  if (baseChecksPass && hybridBeatsRay && hybridCalOk) {
     promotedModel = 'hybrid';
-  } else if (baseChecksPass && rayBeatsOrigin) {
+  } else if (baseChecksPass && rayBeatsOrigin && rayCalOk) {
     promotedModel = 'ray';
-  } else if (baseChecksPass) {
-    reasons.push('insufficient_improvement_over_baseline');
+  } else {
+    const activeCal = rayBeatsOrigin && !hybridBeatsRay ? rayCal : hybridCal;
+    if (activeCal.r95.radiusM === null) reasons.push('r95_unavailable');
+    else if (activeCal.empiricalCoverage === null || activeCal.empiricalCoverage < 0.9) {
+      reasons.push('coverage_lt_90pct');
+    } else if (baseChecksPass) {
+      reasons.push('insufficient_improvement_over_baseline');
+    }
   }
+
+  const chosenCal =
+    promotedModel === 'ray' || (promotedModel === null && rayBeatsOrigin && !hybridBeatsRay)
+      ? rayCal
+      : hybridCal;
+  const { r95, r80, seriesR95, testInsideR95, empiricalCoverage } = chosenCal;
 
   const spatialAdviceEligible =
     promotedModel !== null &&

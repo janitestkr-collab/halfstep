@@ -590,7 +590,8 @@ function checkWeapon(w, path, errors) {
     'windows',
     'shifts',
     'contacts',
-    'neverContact'
+    'neverContact',
+    'creditBins'
   ];
   if (!checkExactKeys(w, keys, path, errors)) return;
   if (!isId(w.id)) errors.push(`${path}.id: expected nonempty string`);
@@ -632,6 +633,20 @@ function checkWeapon(w, path, errors) {
   if (!Array.isArray(w.contacts)) errors.push(`${path}.contacts: expected Ref[]`);
   else w.contacts.forEach((r, i) => checkRef(r, `${path}.contacts[${i}]`, errors));
   if (!isNonNegInt(w.neverContact)) errors.push(`${path}.neverContact: expected nonneg int`);
+  if (!Array.isArray(w.creditBins)) {
+    errors.push(`${path}.creditBins: expected CreditBin[]`);
+  } else {
+    w.creditBins.forEach((cb, i) => {
+      if (checkExactKeys(cb, ['binStart', 'eligible', 'hits'], `${path}.creditBins[${i}]`, errors)) {
+        if (!isNonNegInt(cb.binStart)) errors.push(`${path}.creditBins[${i}].binStart: expected nonneg int`);
+        if (!isNonNegInt(cb.eligible)) errors.push(`${path}.creditBins[${i}].eligible: expected nonneg int`);
+        if (!isNonNegInt(cb.hits)) errors.push(`${path}.creditBins[${i}].hits: expected nonneg int`);
+        if (isNonNegInt(cb.hits) && isNonNegInt(cb.eligible) && cb.hits > cb.eligible) {
+          errors.push(`${path}.creditBins[${i}]: hits > eligible`);
+        }
+      }
+    });
+  }
 }
 
 function checkMapRow(m, path, errors) {

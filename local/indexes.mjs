@@ -389,18 +389,40 @@ export function resolveSquadPresets(indexes, opts = {}) {
         return a.seriesId < b.seriesId ? -1 : a.seriesId > b.seriesId ? 1 : 0;
       });
 
+  const vctSeries = getOrderedSeries(vctTeam.teamId);
+  const gcSeries = getOrderedSeries(gcTeam.teamId);
+  const uniqueEvents = (seriesArr, fallbackEvents) => {
+    const set = new Set();
+    for (const s of seriesArr) {
+      const ev = String(s.event ?? '').trim();
+      if (ev) set.add(ev);
+    }
+    if (set.size === 0) {
+      for (const ev of fallbackEvents ?? []) {
+        const trimmed = String(ev ?? '').trim();
+        if (trimmed) set.add(trimmed);
+      }
+    }
+    return Array.from(set).sort();
+  };
+
+  const vctLeagues = uniqueEvents(vctSeries, vctTeam.events);
+  const gcLeagues = uniqueEvents(gcSeries, gcTeam.events);
+
   return {
     vct: {
-      league: 'VCT Americas 2025',
+      league: vctLeagues[0] ?? 'Local',
+      leagues: vctLeagues,
       teamId: vctTeam.teamId,
       teamName: vctTeam.name,
-      series: getOrderedSeries(vctTeam.teamId)
+      series: vctSeries
     },
     gc: {
-      league: 'Game Changers NA 2026',
+      league: gcLeagues[0] ?? 'Local',
+      leagues: gcLeagues,
       teamId: gcTeam.teamId,
       teamName: gcTeam.name,
-      series: getOrderedSeries(gcTeam.teamId)
+      series: gcSeries
     }
   };
 }

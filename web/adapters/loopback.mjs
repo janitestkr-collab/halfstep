@@ -33,7 +33,10 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     if (!res.ok) {
       const envelope = data && data.v === 1 && data.code
         ? data
-        : { v: 1, code: res.status === 409 ? 'STALE' : 'INCOMPLETE', revision: payload.revision ?? 0, retryable: res.status >= 500 };
+        : { v: 1, code: res.status === 409 ? 'STALE' : res.status === 403 ? 'EXPIRED' : 'INCOMPLETE', revision: payload.revision ?? 0, retryable: res.status >= 500 };
+      if (envelope.code === 'EXPIRED') {
+        adapter.clearVolatileData();
+      }
       const err = new Error(`Local API error (${envelope.code})`);
       err.envelope = envelope;
       throw err;
@@ -41,14 +44,37 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     return data;
   }
 
+  function assertNotExpiredLocally(revision = 0) {
+    if (adapter.expiresAt) {
+      const expMs = Date.parse(adapter.expiresAt);
+      if (!Number.isFinite(expMs) || Date.now() >= expMs) {
+        adapter.clearVolatileData();
+        const err = new Error('Local API error (EXPIRED)');
+        err.envelope = { v: 1, code: 'EXPIRED', revision, retryable: false };
+        throw err;
+      }
+    }
+  }
+
   const adapter = {
     mode: 'local',
     corpusId: 'local-loopback',
     corpusDigest: 'local-pending',
     scope: 'partial',
+    expiresAt: null,
     presets: [],
     catalog: null,
     initialQuery: null,
+    footprints: {},
+
+    clearVolatileData() {
+      adapter.scope = 'partial';
+      adapter.expiresAt = null;
+      adapter.presets = [];
+      adapter.catalog = null;
+      adapter.initialQuery = null;
+      adapter.footprints = {};
+    },
 
     async init() {
       const res = await fetch(`${baseUrl}/v1/session`, {
@@ -59,19 +85,25 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
-        const err = new Error(`Local session init failed (${data?.code ?? res.status})`);
-        err.envelope = data && data.v === 1 && data.code
+        const envelope = data && data.v === 1 && data.code
           ? data
-          : { v: 1, code: 'INCOMPLETE', revision: 0, retryable: false };
+          : { v: 1, code: res.status === 403 ? 'EXPIRED' : 'INCOMPLETE', revision: 0, retryable: false };
+        if (envelope.code === 'EXPIRED') {
+          adapter.clearVolatileData();
+        }
+        const err = new Error(`Local session init failed (${envelope.code})`);
+        err.envelope = envelope;
         throw err;
       }
       if (!resolvedNonce && typeof data.nonce === 'string') {
         resolvedNonce = data.nonce;
       }
       adapter.scope = data.scope ?? 'partial';
+      adapter.expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : null;
       adapter.presets = Array.isArray(data.presets) ? data.presets : [];
       adapter.catalog = data.catalog ?? null;
       adapter.initialQuery = data.initialQuery ?? null;
+      adapter.footprints = data.footprints && typeof data.footprints === 'object' ? data.footprints : {};
       if (typeof data.corpus === 'string') {
         adapter.corpusId = data.corpus;
         adapter.corpusDigest = data.corpus;
@@ -80,6 +112,7 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     },
 
     async queryView(query, revision = 1, options = {}) {
+      assertNotExpiredLocally(revision);
       const view = await postJson('/v1/view', {
         v: 1,
         revision,
@@ -97,6 +130,7 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     },
 
     async getReplay(ref, revision = 1, digest = '', options = {}) {
+      assertNotExpiredLocally(revision);
       const replay = await postJson('/v1/replay', {
         v: 1,
         revision,
@@ -115,6 +149,12 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     getMapGeometry() {
       // Local mode renders empirical 2m-bin movement footprint only; never fabricates walls (§7.2).
       return null;
+    },
+
+    getEmpiricalFootprint(mapId) {
+      if (!mapId) return [];
+      const key = String(mapId).toLowerCase();
+      return Array.isArray(adapter.footprints?.[key]) ? adapter.footprints[key] : [];
     },
   };
 

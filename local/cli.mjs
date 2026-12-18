@@ -18,6 +18,7 @@ import {
   compactSeriesPayload,
   isShardFresh,
   loadManifest,
+  removeManifestEntry,
   saveManifest,
   writeCompactShard
 } from './compact.mjs';
@@ -36,7 +37,7 @@ import { createLocalServer } from './serve.mjs';
 export async function ingestSeriesBatch(params) {
   const { dataDir, cacheDir, seriesEntries, scope } = params;
   const manifest = loadManifest(cacheDir);
-  manifest.scope = scope;
+  const quarantinedIds = new Set(Array.isArray(manifest.quarantinedSeries) ? manifest.quarantinedSeries : []);
 
   const startedAt = Date.now();
   let processed = 0;
@@ -55,6 +56,12 @@ export async function ingestSeriesBatch(params) {
     if (cur > peakRssBytes) peakRssBytes = cur;
   };
 
+  const quarantineSeries = (seriesId) => {
+    quarantined++;
+    quarantinedIds.add(seriesId);
+    removeManifestEntry(cacheDir, manifest, seriesId);
+  };
+
   for (const seriesMeta of seriesEntries) {
     let eventsPath;
     let suppPath = null;
@@ -69,15 +76,23 @@ export async function ingestSeriesBatch(params) {
         );
       }
     } catch {
-      quarantined++;
+      quarantineSeries(seriesMeta.seriesId);
       continue;
     }
 
-    const inputSha256 = await hashFileSha256(eventsPath);
-    const supplementSha256 = suppPath ? await hashFileSha256(suppPath).catch(() => null) : null;
+    let inputSha256;
+    let supplementSha256;
+    try {
+      inputSha256 = await hashFileSha256(eventsPath);
+      supplementSha256 = suppPath ? await hashFileSha256(suppPath).catch(() => null) : null;
+    } catch {
+      quarantineSeries(seriesMeta.seriesId);
+      continue;
+    }
 
     if (!params.force && isShardFresh(cacheDir, manifest, seriesMeta.seriesId, inputSha256, supplementSha256)) {
       const entry = manifest.entries[seriesMeta.seriesId];
+      quarantinedIds.delete(seriesMeta.seriesId);
       resumed++;
       totalValidGames += entry.validGames ?? 0;
       totalRetainedRounds += entry.retainedRounds ?? 0;
@@ -87,7 +102,13 @@ export async function ingestSeriesBatch(params) {
       continue;
     }
 
-    const supplement = await loadSeriesSupplement(suppPath);
+    let supplement;
+    try {
+      supplement = await loadSeriesSupplement(suppPath);
+    } catch {
+      quarantineSeries(seriesMeta.seriesId);
+      continue;
+    }
     const whitelist = new Set(seriesMeta.validGames.map((g) => g.gameId));
     const reducer = new SeriesReducer({
       seriesId: seriesMeta.seriesId,
@@ -106,7 +127,7 @@ export async function ingestSeriesBatch(params) {
         { computeHash: false }
       );
     } catch {
-      quarantined++;
+      quarantineSeries(seriesMeta.seriesId);
       continue;
     }
 
@@ -117,6 +138,7 @@ export async function ingestSeriesBatch(params) {
       inputSha256,
       supplementSha256
     });
+    quarantinedIds.delete(seriesMeta.seriesId);
     totalValidGames += entry.validGames;
     totalRetainedRounds += entry.retainedRounds;
     if (entry.validGames > 0) validSeries++;
@@ -125,6 +147,8 @@ export async function ingestSeriesBatch(params) {
     trackRss();
 
     if (params.progress && (processed % 50 === 0 || processed === target)) {
+      manifest.quarantinedSeries = Array.from(quarantinedIds).sort();
+      manifest.scope = 'partial';
       saveManifest(cacheDir, manifest);
       const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
       const newlyDone = Math.max(1, processed - resumed);
@@ -137,13 +161,18 @@ export async function ingestSeriesBatch(params) {
     }
   }
 
+  manifest.quarantinedSeries = Array.from(quarantinedIds).sort();
+  manifest.scope =
+    scope === 'complete' && quarantined === 0 && processed === target && manifest.quarantinedSeries.length === 0
+      ? 'complete'
+      : 'partial';
   saveManifest(cacheDir, manifest);
   trackRss();
   const budget = checkDiskBudget(cacheDir);
   const elapsedMs = Date.now() - startedAt;
 
   return {
-    scope,
+    scope: manifest.scope,
     targetSeries: target,
     processed,
     resumed,

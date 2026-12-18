@@ -110,17 +110,30 @@ function collectHolderSamples(round, playerId, openingInterval, opts = {}) {
     byMs.set(0, { tMs: 0, ordinal: 0, x: barrierActor.barrierPos.x, y: barrierActor.barrierPos.y });
   }
 
-  for (const snap of round.snapshots ?? []) {
-    if (!Array.isArray(snap.players) || snap.players.length !== 10) continue;
-    if (snap.tMs < 0 || snap.tMs > truncEnd) continue;
-    const p = snap.players.find((pl) => pl.id === playerId);
-    if (!p || p.alive === false || p.x === null || p.y === null) continue;
-    const pt = { x: p.x, y: p.y };
-    if (!isInBoundsCm(pt, bounds)) continue;
-    const tAdj = adjustElapsedForPauses(snap.tMs, pauses);
-    const prev = byMs.get(tAdj);
-    if (!prev || snap.ordinal >= prev.ordinal) {
-      byMs.set(tAdj, { tMs: tAdj, ordinal: snap.ordinal, x: p.x, y: p.y });
+  if (Array.isArray(round.snapshots) && round.snapshots.length > 0) {
+    for (const snap of round.snapshots) {
+      if (!Array.isArray(snap.players) || snap.players.length !== 10) continue;
+      if (snap.tMs < 0 || snap.tMs > truncEnd) continue;
+      const p = snap.players.find((pl) => pl.id === playerId);
+      if (!p || p.alive === false || p.x === null || p.y === null) continue;
+      const pt = { x: p.x, y: p.y };
+      if (!isInBoundsCm(pt, bounds)) continue;
+      const tAdj = adjustElapsedForPauses(snap.tMs, pauses);
+      const prev = byMs.get(tAdj);
+      if (!prev || snap.ordinal >= prev.ordinal) {
+        byMs.set(tAdj, { tMs: tAdj, ordinal: snap.ordinal, x: p.x, y: p.y });
+      }
+    }
+  } else if (round.holderSamples && Array.isArray(round.holderSamples[playerId])) {
+    for (const sample of round.holderSamples[playerId]) {
+      if (sample.tMs < 0 || sample.tMs > truncEnd) continue;
+      const pt = { x: sample.x, y: sample.y };
+      if (!isInBoundsCm(pt, bounds)) continue;
+      const tAdj = adjustElapsedForPauses(sample.tMs, pauses);
+      const prev = byMs.get(tAdj);
+      if (!prev || sample.ordinal >= prev.ordinal) {
+        byMs.set(tAdj, { tMs: tAdj, ordinal: sample.ordinal, x: sample.x, y: sample.y });
+      }
     }
   }
 
@@ -146,12 +159,37 @@ function collectHolderSamples(round, playerId, openingInterval, opts = {}) {
 export function classifyHolderBin(params) {
   const { samples, centroids, lo, hi } = params;
   const thresh = params.depthThresholdM ?? DEFAULT_DEPTH_THRESHOLD_M;
-  if (!centroids) return { label: 'unknown', pixel: false, pairCount: 0, forwardAtLoc: false, observedAtLoc: false };
+  if (!centroids) {
+    return {
+      label: 'unknown',
+      pixel: false,
+      pairCount: 0,
+      forwardAtLoc: false,
+      observedAtLoc: false,
+      repPos: null,
+      repMs: lo,
+      repOrdinal: 0
+    };
+  }
 
   const inBin = samples.filter((s) => s.tMs >= lo && s.tMs < hi);
   if (inBin.length < 2) {
-    return { label: 'unknown', pixel: false, pairCount: 0, forwardAtLoc: false, observedAtLoc: false };
+    return {
+      label: 'unknown',
+      pixel: false,
+      pairCount: 0,
+      forwardAtLoc: false,
+      observedAtLoc: false,
+      repPos: null,
+      repMs: lo,
+      repOrdinal: 0
+    };
   }
+
+  const hasLocationFilter = Boolean(
+    (params.locationPolygonCm && params.locationPolygonCm.length >= 3) ||
+      (params.locationCell && params.bounds)
+  );
 
   const inLocation = (pt) => {
     if (params.locationPolygonCm && params.locationPolygonCm.length >= 3) {
@@ -171,6 +209,12 @@ export function classifyHolderBin(params) {
   const deepHoldPoints = [];
   let observedAtLoc = false;
   let forwardAtLoc = false;
+  let firstPairPos = null;
+  let firstPairMs = lo;
+  let firstPairOrdinal = 0;
+  let firstForwardPos = null;
+  let firstForwardMs = lo;
+  let firstForwardOrdinal = 0;
 
   for (let i = 0; i < inBin.length; i++) {
     const a = inBin[i];
@@ -182,20 +226,36 @@ export function classifyHolderBin(params) {
       const dispCm = Math.hypot(b.x - a.x, b.y - a.y);
       if (dispCm > PAIR_MAX_DISP_CM) continue;
 
+      const locMatch = inLocation(a) && inLocation(b);
+      if (hasLocationFilter && !locMatch) continue;
+
       const fA = formationDepthM(a, centroids.D, centroids.A);
       const fB = formationDepthM(b, centroids.D, centroids.A);
       const F = (fA + fB) / 2;
+      const midPt = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 
       pairCount++;
-      if (F >= thresh) anyForward = true;
+      if (!firstPairPos) {
+        firstPairPos = midPt;
+        firstPairMs = a.tMs;
+        firstPairOrdinal = a.ordinal ?? 0;
+      }
+      if (F >= thresh) {
+        anyForward = true;
+        if (!firstForwardPos) {
+          firstForwardPos = midPt;
+          firstForwardMs = a.tMs;
+          firstForwardOrdinal = a.ordinal ?? 0;
+        }
+      }
       if (F > -thresh) allDeep = false;
 
       if (F <= -thresh && dt >= 1000 && dispCm <= 50) {
         hasDeep1sWithinHalfM = true;
-        deepHoldPoints.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        deepHoldPoints.push(midPt);
       }
 
-      if (inLocation(a) && inLocation(b)) {
+      if (locMatch) {
         observedAtLoc = true;
         if (F >= thresh) forwardAtLoc = true;
       }
@@ -203,47 +263,64 @@ export function classifyHolderBin(params) {
   }
 
   if (pairCount === 0) {
-    return { label: 'unknown', pixel: false, pairCount: 0, forwardAtLoc: false, observedAtLoc: false };
+    return {
+      label: 'unknown',
+      pixel: false,
+      pairCount: 0,
+      forwardAtLoc: false,
+      observedAtLoc: false,
+      repPos: null,
+      repMs: lo,
+      repOrdinal: 0
+    };
   }
 
   const label = anyForward ? 'forward' : allDeep ? 'deep' : 'mixed';
+  const repPos = label === 'forward' ? (firstForwardPos ?? firstPairPos) : firstPairPos;
+  const repMs = label === 'forward' ? firstForwardMs : firstPairMs;
+  const repOrdinal = label === 'forward' ? firstForwardOrdinal : firstPairOrdinal;
 
   // Pixel-angle candidate (§5.2):
   // deep stability >= 1 s within 0.5 m, AND two independently timed same-weapon contacts
-  // >= 300 ms apart from within 1 m (100 cm) of the hold, range >= 15 m, bearings within 5 deg.
+  // >= 300 ms apart from within 1 m (100 cm) of the SAME deep hold point, range >= 15 m, bearings within 5 deg.
   let pixel = false;
   if (label === 'deep' && hasDeep1sWithinHalfM && Array.isArray(params.contacts) && params.contacts.length >= 2) {
-    const binContacts = params.contacts.filter(
+    const eligibleBinContacts = params.contacts.filter(
       (c) =>
         c.tMs >= lo &&
         c.tMs < hi &&
         c.distanceM != null &&
         c.distanceM >= 15 &&
         c.bearingRad != null &&
-        c.actorPos != null &&
-        deepHoldPoints.some((hp) => Math.hypot(c.actorPos.x - hp.x, c.actorPos.y - hp.y) <= 100)
+        c.actorPos != null
     );
-    // Collapse repeated bullet ticks within 300 ms bursts so each burst counts once
-    const independent = [];
-    for (const c of binContacts) {
-      if (independent.length === 0 || c.tMs - independent[independent.length - 1].tMs >= 300) {
-        independent.push(c);
+    outer: for (const hp of deepHoldPoints) {
+      const nearSameHold = eligibleBinContacts.filter(
+        (c) => Math.hypot(c.actorPos.x - hp.x, c.actorPos.y - hp.y) <= 100
+      );
+      if (nearSameHold.length < 2) continue;
+      // Collapse repeated bullet ticks within 300 ms bursts so each burst counts once
+      const independent = [];
+      for (const c of nearSameHold) {
+        if (independent.length === 0 || c.tMs - independent[independent.length - 1].tMs >= 300) {
+          independent.push(c);
+        }
       }
-    }
-    outer: for (let i = 0; i < independent.length; i++) {
-      for (let j = i + 1; j < independent.length; j++) {
-        if (
-          independent[j].tMs - independent[i].tMs >= 300 &&
-          angleDiffDeg(independent[i].bearingRad, independent[j].bearingRad) <= 5
-        ) {
-          pixel = true;
-          break outer;
+      for (let i = 0; i < independent.length; i++) {
+        for (let j = i + 1; j < independent.length; j++) {
+          if (
+            independent[j].tMs - independent[i].tMs >= 300 &&
+            angleDiffDeg(independent[i].bearingRad, independent[j].bearingRad) <= 5
+          ) {
+            pixel = true;
+            break outer;
+          }
         }
       }
     }
   }
 
-  return { label, pixel, pairCount, forwardAtLoc, observedAtLoc };
+  return { label, pixel, pairCount, forwardAtLoc, observedAtLoc, repPos, repMs, repOrdinal };
 }
 
 /**
@@ -279,6 +356,13 @@ export function summarizeAngleWindows(params) {
     Array.isArray(params.locationPolygonMm) && params.locationPolygonMm.length >= 3
       ? params.locationPolygonMm.map(([x, y]) => [x / 10, y / 10])
       : null;
+  const playerSet = Array.isArray(params.players) && params.players.length > 0 ? new Set(params.players) : null;
+  const agentSet =
+    Array.isArray(params.agents) && params.agents.length > 0
+      ? new Set(params.agents.map((a) => String(a).toLowerCase()))
+      : null;
+  const weaponScope = params.weaponScope ?? 'barrier';
+  const hasLocationFilter = Boolean(params.locationCell || locationPolygonCm);
 
   const stats = {
     '0-20': { start: 0, atRisk: 0, observable: 0, forward: 0, deep: 0, mixed: 0, pixel: 0, firstContact: 0, medianContactMs: null },
@@ -293,32 +377,65 @@ export function summarizeAngleWindows(params) {
   let neverContact = 0;
   const contactsOut = [];
   const contactTimesByBin = { '0-20': [], '20-40': [], '40+': [] };
+  const holdObservations = [];
+  const contactEvents = [];
 
   for (const r of params.rounds ?? []) {
     if (strictIntegrity && (r.timestampReversals ?? 0) > 0) continue;
+    const spatialDisabled = Boolean(r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct'));
+
+    const pointMatchesLoc = (pt) => {
+      if (!hasLocationFilter) return true;
+      if (!pt) return false;
+      if (locationPolygonCm) return pointInPolygon(pt, locationPolygonCm);
+      if (params.locationCell && r.bounds) {
+        const c = pointToCell(pt, r.bounds);
+        return c !== null && c[0] === params.locationCell[0] && c[1] === params.locationCell[1];
+      }
+      return true;
+    };
 
     const built = buildPossessionIntervals(r, target);
-    const openingIntervals = built.intervals.filter((iv) => {
-      if (!iv.opening) return false;
+    const matchingIntervals = [];
+    const seenPlayersInRound = new Set();
+    for (const iv of built.intervals) {
+      if (weaponScope === 'barrier' && !iv.opening) continue;
+      if (seenPlayersInRound.has(iv.playerId)) continue;
       const actor = (r.actors ?? []).find((a) => a.id === iv.playerId);
-      if (!actor) return false;
-      if (side && actor.side !== side) return false;
-      if (params.teamId && actor.team !== params.teamId) return false;
-      if (params.excludeTeamId && actor.team === params.excludeTeamId) return false;
-      return true;
-    });
+      if (!actor) continue;
+      if (side && actor.side !== side) continue;
+      if (params.teamId && actor.team !== params.teamId) continue;
+      if (params.excludeTeamId && actor.team === params.excludeTeamId) continue;
+      if (playerSet && !playerSet.has(actor.id)) continue;
+      if (agentSet && !agentSet.has(String(actor.agent).toLowerCase())) continue;
+      seenPlayersInRound.add(iv.playerId);
+      matchingIntervals.push({ iv, actor });
+    }
 
-    for (const iv of openingIntervals) {
-      const centroids = computeFormationCentroids(r.actors, {
-        excludePlayerId: leaveHolderOut ? iv.playerId : null
-      });
-      const samples = collectHolderSamples(r, iv.playerId, iv, { usePauseAdjusted, prePlantOnly });
-      const contacts = extractPlayerWeaponContacts(r, iv.playerId, target, {
+    for (const { iv, actor } of matchingIntervals) {
+      const rawContacts = extractPlayerWeaponContacts(r, iv.playerId, target, {
         interval: checkContinuousContacts ? iv : null,
         usePauseAdjusted
       }).filter((c) => !prePlantOnly || r.plantMs == null || c.rawMs < r.plantMs);
 
-      // First contact attribution (once per opening holder-round!)
+      const contacts = hasLocationFilter
+        ? rawContacts.filter((c) => !spatialDisabled && pointMatchesLoc(c.actorPos))
+        : rawContacts;
+
+      if (weaponScope === 'contact' && contacts.length === 0) {
+        continue;
+      }
+
+      const centroids = spatialDisabled
+        ? null
+        : computeFormationCentroids(r.actors, {
+            excludePlayerId: leaveHolderOut ? iv.playerId : null
+          });
+      const samples = spatialDisabled
+        ? []
+        : collectHolderSamples(r, iv.playerId, iv, { usePauseAdjusted, prePlantOnly });
+
+      // First contact attribution (once per holder-round!)
       const first = contacts[0] ?? null;
       if (!first) {
         neverContact++;
@@ -333,6 +450,26 @@ export function summarizeAngleWindows(params) {
           ms: Math.trunc(first.tMs),
           ordinal: first.ordinal
         });
+        if (!spatialDisabled && first.actorPos && isInBoundsCm(first.actorPos, r.bounds)) {
+          const cCell = pointToCell(first.actorPos, r.bounds);
+          if (cCell) {
+            contactEvents.push({
+              bin: bKey,
+              roundKey: r.key,
+              seriesId: r.seriesId,
+              gameId: r.gameId,
+              playerId: iv.playerId,
+              agent: actor.agent,
+              eventId: first.eventId,
+              ms: Math.trunc(first.tMs),
+              ordinal: first.ordinal,
+              atCm: first.actorPos,
+              cell: cCell,
+              bounds: r.bounds,
+              won: params.teamId ? r.winnerTeamId === params.teamId : false
+            });
+          }
+        }
       }
 
       const endEffective = prePlantOnly && r.plantMs != null ? Math.min(iv.endMs, r.plantMs) : iv.endMs;
@@ -363,6 +500,27 @@ export function summarizeAngleWindows(params) {
           stats[b.id].observable++;
           stats[b.id][cls.label]++;
           if (cls.pixel) stats[b.id].pixel++;
+          if (cls.repPos && r.bounds) {
+            const hCell = pointToCell(cls.repPos, r.bounds);
+            if (hCell) {
+              holdObservations.push({
+                bin: b.id,
+                roundKey: r.key,
+                seriesId: r.seriesId,
+                gameId: r.gameId,
+                playerId: iv.playerId,
+                agent: actor.agent,
+                label: cls.label,
+                pixel: cls.pixel,
+                atCm: cls.repPos,
+                cell: hCell,
+                bounds: r.bounds,
+                ms: Math.trunc(cls.repMs),
+                ordinal: cls.repOrdinal,
+                won: params.teamId ? r.winnerTeamId === params.teamId : false
+              });
+            }
+          }
         }
       }
 
@@ -387,6 +545,8 @@ export function summarizeAngleWindows(params) {
           lo: 40000,
           hi: 60000,
           depthThresholdM,
+          locationCell: params.locationCell ?? null,
+          locationPolygonCm,
           bounds: r.bounds,
           contacts
         });
@@ -426,7 +586,9 @@ export function summarizeAngleWindows(params) {
     pairedMidDipPp,
     pairedObservable01: pairedObs01,
     contacts: contactsOut,
-    neverContact
+    neverContact,
+    holdObservations,
+    contactEvents
   };
 }
 

@@ -81,7 +81,7 @@ async function reducePresetPilot(dataDir, preset) {
           if (r.mismatchRoundId) continue;
           retainedRounds.push({
             ...r,
-            league: preset.league,
+            league: sMeta.event || preset.league,
             scheduledStart: sMeta.scheduledStart
           });
         }

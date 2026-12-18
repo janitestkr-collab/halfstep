@@ -1,11 +1,43 @@
 // Deterministic coaching practice-call rule table (§6.1).
 // Zero free-text generation; strict evidence, comp constraint, and "Effect unknown" discipline.
 
+import { decodeRoundKey } from '../contracts/canonical.mjs';
 import { quantile } from './bootstrap.mjs';
 
 export const MIN_CONTACTS_FOR_DRILL_TIME = 10;
 export const MIN_SERIES_FOR_DRILL_TIME = 3;
 export const DEFAULT_REHEARSAL_LEAD_MS = 2000;
+
+const GENERAL_COUNTER_ABILITIES = [
+  'recon-bolt',
+  'haunt',
+  'zero-point',
+  'owl-drone',
+  'flashpoint',
+  'flash-drive',
+  'guiding-light',
+  'dark-cover',
+  'sky-smoke',
+  'ruse'
+];
+
+function countDistinctContactSeries(contacts, fallbackSeries = 0) {
+  if (!Array.isArray(contacts) || contacts.length === 0) return 0;
+  const decodedSeries = new Set();
+  let allDecoded = true;
+  for (const c of contacts) {
+    try {
+      const tuple = decodeRoundKey(c.round);
+      decodedSeries.add(String(tuple[1]));
+    } catch {
+      allDecoded = false;
+      break;
+    }
+  }
+  if (allDecoded) return decodedSeries.size;
+  const distinctRounds = new Set(contacts.map((c) => c.round).filter(Boolean)).size;
+  return Math.min(Number(fallbackSeries ?? 0), distinctRounds);
+}
 
 const COUNTER_ABILITIES_BY_AGENT = new Map([
   ['sova', ['recon-bolt', 'owl-drone']],
@@ -99,20 +131,20 @@ export function buildPracticeCall(input) {
   if (weaponProfile && weaponProfile.id === 'operator') {
     const bin0 = (weaponProfile.windows ?? []).find((w) => w.bin === '0-20');
     const deepBin = (weaponProfile.windows ?? []).find((w) => w.deep > 0);
-    const supportRef = weaponProfile.contacts?.[0] ?? null;
+    const supportRef = weaponProfile.contacts?.[0] ?? topMark?.evidence?.[0] ?? null;
+    const contacts = weaponProfile.contacts ?? [];
+    const contactTimes = contacts.map((c) => c.ms);
+    const contactSeriesCount = countDistinctContactSeries(contacts, weaponProfile.holder?.series ?? 0);
+    const drillMs = computeDrillTimeMs({
+      contactTimesMs: contactTimes,
+      seriesCount: contactSeriesCount,
+      leadMs,
+      hasCleanClock
+    });
 
     if (bin0 && bin0.forward > 0) {
-      const contactTimes = (weaponProfile.contacts ?? []).map((c) => c.ms);
-      const drillMs = computeDrillTimeMs({
-        contactTimesMs: contactTimes,
-        seriesCount: weaponProfile.holder?.series ?? 0,
-        leadMs,
-        hasCleanClock
-      });
-
-      if (comp.length > 0) {
-        const counterAbils = ['recon-bolt', 'haunt', 'zero-point', 'owl-drone', 'flashpoint', 'flash-drive', 'guiding-light', 'dark-cover', 'sky-smoke', 'ruse'];
-        const matching = findMatchingCompUtilities(comp, counterAbils);
+      if (!selfScout && comp.length > 0) {
+        const matching = findMatchingCompUtilities(comp, GENERAL_COUNTER_ABILITIES);
         if (matching.length === 0) {
           return {
             rule: 'op_early_forward_no_comp_match',
@@ -142,13 +174,28 @@ export function buildPracticeCall(input) {
     }
 
     if (deepBin && deepBin.deep > 0) {
+      if (!selfScout && comp.length > 0) {
+        const matching = findMatchingCompUtilities(comp, GENERAL_COUNTER_ABILITIES);
+        if (matching.length === 0) {
+          return {
+            rule: 'deep_angle_no_comp_match',
+            action: 'No matching utility in this comp',
+            lane: topMark?.key ?? null,
+            ms: drillMs,
+            support: supportRef,
+            exception: topMark?.exceptions?.[0] ?? null,
+            effect
+          };
+        }
+      }
+
       return {
         rule: selfScout ? 'self_scout_vary_deep_angle' : 'deep_angle_deny_or_reroute',
         action: selfScout
           ? 'Which habit should we vary? Alternate deep anchor positions across consecutive rounds'
           : 'Rehearse denying the deep corridor or switching entry path',
         lane: topMark?.key ?? null,
-        ms: hasCleanClock && deepBin.medianContactMs != null ? Math.max(0, deepBin.medianContactMs - leadMs) : null,
+        ms: drillMs,
         support: supportRef,
         exception: topMark?.exceptions?.[0] ?? null,
         effect
@@ -158,6 +205,20 @@ export function buildPracticeCall(input) {
 
   // Rule 3: Odin contact segment
   if (weaponProfile && weaponProfile.id === 'odin' && (weaponProfile.contacts?.length ?? 0) > 0) {
+    if (!selfScout && comp.length > 0) {
+      const matching = findMatchingCompUtilities(comp, GENERAL_COUNTER_ABILITIES);
+      if (matching.length === 0) {
+        return {
+          rule: 'odin_corridor_no_comp_match',
+          action: 'No matching utility in this comp',
+          lane: topMark?.key ?? null,
+          ms: null,
+          support: weaponProfile.contacts[0] ?? null,
+          exception: topMark?.exceptions?.[0] ?? null,
+          effect
+        };
+      }
+    }
     return {
       rule: selfScout ? 'self_scout_vary_odin_lane' : 'odin_corridor_deny_or_reroute',
       action: selfScout
@@ -187,6 +248,21 @@ export function buildPracticeCall(input) {
         exception: exceptionRef,
         effect
       };
+    }
+
+    if (comp.length > 0) {
+      const matching = findMatchingCompUtilities(comp, GENERAL_COUNTER_ABILITIES);
+      if (matching.length === 0) {
+        return {
+          rule: 'prep_trap_no_comp_match',
+          action: 'No matching utility in this comp',
+          lane: topMark.key,
+          ms: supportRef?.ms ?? null,
+          support: supportRef,
+          exception: exceptionRef,
+          effect
+        };
+      }
     }
 
     return {

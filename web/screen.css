@@ -862,6 +862,10 @@ main:focus-visible {
   cursor: pointer;
 }
 
+.mobile-layer-bar {
+  display: none;
+}
+
 .print-brief {
   display: none;
 }
@@ -1000,9 +1004,44 @@ main:focus-visible {
 
 @media (max-width: 600px) {
   .brand-lockup img,
-  #btn-undo,
-  .layer-switch {
+  .layer-switch,
+  .provenance-pill {
     display: none;
+  }
+
+  .cmd-btn {
+    padding: 0 var(--space-2);
+    font-size: 12px;
+  }
+
+  .mobile-layer-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+    width: 100%;
+    padding: 2px;
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+  }
+
+  .mobile-layer-btn {
+    min-height: 44px;
+    padding: 0 var(--space-1);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-ink-muted);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .mobile-layer-btn.is-active {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
   }
 }
 

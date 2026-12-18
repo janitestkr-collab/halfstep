@@ -50,12 +50,21 @@ test('resolveStarterChild rejects traversal, absolute paths, backslash escapes, 
 
 test('checkLicense fails closed on expired, unknown expiry, revoked status, unacknowledged terms, or commercial purpose (§9)', () => {
   const now = Date.parse('2026-12-20T00:00:00Z');
-  assert.equal(checkLicense({ now, env: {} }).ok, true);
-  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2026-12-19T00:00:00Z' } }).code, 'EXPIRED');
-  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: 'unknown' } }).code, 'EXPIRED');
-  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_STATUS: 'revoked' } }).code, 'EXPIRED');
-  assert.equal(checkLicense({ now, env: { HALFSTEP_TERMS_ACK: 'false' } }).code, 'EXPIRED');
-  assert.equal(checkLicense({ now, env: { HALFSTEP_PROJECT_PURPOSE: 'commercial' } }).code, 'OUT_OF_SCOPE');
+  // Missing expiry/terms ack fails closed (P0-1)
+  assert.equal(checkLicense({ now, env: {} }).code, 'EXPIRED');
+  assert.equal(
+    checkLicense({
+      now,
+      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' }
+    }).ok,
+    true
+  );
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2026-12-19T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' } }).code, 'EXPIRED');
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: 'unknown', HALFSTEP_TERMS_ACK: 'true' } }).code, 'EXPIRED');
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'unknown' } }).code, 'EXPIRED');
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_LICENSE_STATUS: 'revoked', HALFSTEP_TERMS_ACK: 'true' } }).code, 'EXPIRED');
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'false' } }).code, 'EXPIRED');
+  assert.equal(checkLicense({ now, env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true', HALFSTEP_PROJECT_PURPOSE: 'commercial' } }).code, 'OUT_OF_SCOPE');
 });
 
 test('loopback server enforces 127.0.0.1 binding, Host, same-origin, nonce, CSP, no-store, revision/digest replay auth, and live expiry (§9)', async () => {
@@ -67,7 +76,7 @@ test('loopback server enforces 127.0.0.1 binding, Host, same-origin, nonce, CSP,
   const srv = createLocalServer({
     host: '127.0.0.1',
     port: 0,
-    env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z' },
+    env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
     nowFn: () => mockNow,
     preloadedRounds: rounds,
     preloadedGames: games,
@@ -231,11 +240,27 @@ test('verify-sarif enforces completed invocation, enabled rules > 0, and 0 findi
       {
         tool: { driver: { rules: [{ id: 'rule-1' }] } },
         invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+        artifacts: [
+          { location: { uri: 'engine/query.mjs' } },
+          { location: { uri: 'local/serve.mjs' } },
+          { location: { uri: 'web/main.mjs' } }
+        ],
         results: []
       }
     ]
   };
-  assert.equal(verifySarifObject(passSarif).status, 'PASS');
+  assert.equal(verifySarifObject(passSarif, { requiredScopePrefixes: ['engine/', 'local/', 'web/'] }).status, 'PASS');
+
+  // Empty artifacts -> HOLD (P2-5)
+  const emptyArtifacts = { ...passSarif, runs: [{ ...passSarif.runs[0], artifacts: [] }] };
+  assert.equal(verifySarifObject(emptyArtifacts, { requiredScopePrefixes: ['engine/', 'local/'] }).status, 'HOLD');
+
+  // Disabled rule -> HOLD (P2-5)
+  const disabledRules = {
+    ...passSarif,
+    runs: [{ ...passSarif.runs[0], tool: { driver: { rules: [{ id: 'rule-1', defaultConfiguration: { enabled: false } }] } } }]
+  };
+  assert.equal(verifySarifObject(disabledRules).status, 'HOLD');
 
   // Empty rules -> HOLD
   const emptyRules = { ...passSarif, runs: [{ ...passSarif.runs[0], tool: { driver: { rules: [] } } }] };

@@ -110,6 +110,39 @@ export function createWorkbenchState(adapter) {
     }
   }
 
+  function purgeExpiredState(envelope) {
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+    }
+    ++replaySeq;
+    adapter.clearVolatileData?.();
+    state.loading = false;
+    state.error = envelope ?? { v: 1, code: 'EXPIRED', revision, retryable: false };
+    state.notice = null;
+    state.view = null;
+    state.selectedMarkKey = null;
+    state.selectedRoundKey = null;
+    state.activeReplay = null;
+    state.compareReplay = null;
+    state.compareActive = false;
+    state.compareLatched = false;
+    state.inspectOpen = false;
+    state.filtersOpen = false;
+    state.undoStack = [];
+    emit('expired');
+  }
+
+  function matchesPreferredLayer(mark, layer) {
+    if (!mark) return false;
+    if (layer === 'hold') {
+      return mark.kind === 'forward' || mark.kind === 'deep' || mark.kind === 'mixed' || mark.kind === 'pixel';
+    }
+    if (layer === 'contact') return mark.kind === 'contact';
+    if (layer === 'estimate') return mark.kind === 'estimate' || mark.kind === 'impact';
+    return mark.kind === 'origin' || mark.kind === 'fan';
+  }
+
   async function refresh(reason = 'query') {
     const myRev = ++revision;
     if (activeAbort) activeAbort.abort();
@@ -134,14 +167,11 @@ export function createWorkbenchState(adapter) {
       state.loading = false;
 
       // Pick appropriate mark for current layer
-      const preferredKind = state.query.layer === 'hold'
-        ? 'forward'
-        : state.query.layer === 'estimate'
-          ? 'estimate'
-          : 'origin';
-      const existingMark = view.marks.find((m) => m.key === state.selectedMarkKey && m.kind === preferredKind);
+      const existingMark = view.marks.find(
+        (m) => m.key === state.selectedMarkKey && matchesPreferredLayer(m, state.query.layer)
+      );
       const nextMark = existingMark
-        ?? view.marks.find((m) => m.kind === preferredKind)
+        ?? view.marks.find((m) => matchesPreferredLayer(m, state.query.layer))
         ?? view.marks[0]
         ?? null;
 
@@ -152,6 +182,7 @@ export function createWorkbenchState(adapter) {
       const exceptionRef = nextMark?.exceptions?.[0] ?? null;
 
       if (primaryRef) {
+        const myReplaySeq = ++replaySeq;
         const currentStillValid = state.selectedRoundKey && (
           nextMark.evidence.some((e) => e.round === state.selectedRoundKey)
           || nextMark.exceptions.some((e) => e.round === state.selectedRoundKey)
@@ -169,10 +200,14 @@ export function createWorkbenchState(adapter) {
         ]);
 
         if (myRev !== revision) return null;
-        state.selectedRoundKey = targetRef.round;
-        state.activeReplay = mainRep;
-        state.compareReplay = compRep;
+        // Guard against a manual selectRound/selectMark completing while auto-replay was in flight (P1-12)
+        if (myReplaySeq === replaySeq) {
+          state.selectedRoundKey = targetRef.round;
+          state.activeReplay = mainRep;
+          state.compareReplay = compRep;
+        }
       } else {
+        ++replaySeq;
         state.selectedRoundKey = null;
         state.activeReplay = null;
         state.compareReplay = null;
@@ -183,8 +218,13 @@ export function createWorkbenchState(adapter) {
       return view;
     } catch (err) {
       if (myRev !== revision || err?.name === 'AbortError') return null;
+      const envelope = err?.envelope ?? { v: 1, code: 'INCOMPLETE', revision: myRev, retryable: true };
+      if (envelope.code === 'EXPIRED') {
+        purgeExpiredState(envelope);
+        return null;
+      }
       state.loading = false;
-      state.error = err?.envelope ?? { v: 1, code: 'INCOMPLETE', revision: myRev, retryable: true };
+      state.error = envelope;
       emit('error');
       return null;
     }
@@ -197,18 +237,35 @@ export function createWorkbenchState(adapter) {
       return () => listeners.delete(fn);
     },
     refresh,
+    expireSession(envelope = null) {
+      purgeExpiredState(envelope ?? { v: 1, code: 'EXPIRED', revision, retryable: false });
+    },
 
     async updateQuery(patch, { recordUndo = true, notice = null } = {}) {
       if (recordUndo) pushUndo();
       const prevTeam = state.query.team;
       const merged = { ...state.query, ...patch };
 
-      // Switching teams resets incompatible player/opponent filters with visible explanation (§3.2)
+      // Switching teams resets incompatible player/opponent/league filters with visible explanation (§3.2)
       if (patch.team && patch.team !== prevTeam) {
         merged.players = [];
         merged.opponents = [];
         merged.patches = [];
-        state.notice = notice ?? `Switched squad to ${patch.team}; unavailable roster filters cleared (Undo available).`;
+        if (patch.leagues === undefined) {
+          const teamMeta = adapter.catalog?.teams?.find((t) => t.id === patch.team);
+          const validLeagues = Array.isArray(teamMeta?.leagues)
+            ? teamMeta.leagues
+            : teamMeta?.league
+              ? [teamMeta.league]
+              : [];
+          if (validLeagues.length > 0) {
+            const retained = (merged.leagues ?? []).filter((l) => validLeagues.includes(l));
+            merged.leagues = retained.length > 0 ? retained : validLeagues.slice(0, 1);
+          } else {
+            merged.leagues = [];
+          }
+        }
+        state.notice = notice ?? `Switched squad to ${patch.team}; unavailable roster/league filters cleared (Undo available).`;
       } else if (notice !== null) {
         state.notice = notice;
       } else {
@@ -229,14 +286,22 @@ export function createWorkbenchState(adapter) {
       const primaryRef = mark.evidence[0] ?? null;
       const exceptionRef = mark.exceptions[0] ?? null;
       if (primaryRef) {
-        const [mainRep, compRep] = await Promise.all([
-          adapter.getReplay(primaryRef, viewRev, state.view.digest),
-          exceptionRef ? adapter.getReplay(exceptionRef, viewRev, state.view.digest).catch(() => null) : Promise.resolve(null),
-        ]);
-        if (mySeq !== replaySeq || viewRev !== state.view?.revision) return;
-        state.selectedRoundKey = primaryRef.round;
-        state.activeReplay = mainRep;
-        state.compareReplay = compRep;
+        try {
+          const [mainRep, compRep] = await Promise.all([
+            adapter.getReplay(primaryRef, viewRev, state.view.digest),
+            exceptionRef ? adapter.getReplay(exceptionRef, viewRev, state.view.digest).catch(() => null) : Promise.resolve(null),
+          ]);
+          if (mySeq !== replaySeq || viewRev !== state.view?.revision) return;
+          state.selectedRoundKey = primaryRef.round;
+          state.activeReplay = mainRep;
+          state.compareReplay = compRep;
+        } catch (err) {
+          if (err?.envelope?.code === 'EXPIRED') {
+            purgeExpiredState(err.envelope);
+            return;
+          }
+          throw err;
+        }
       }
       emit('mark');
     },
@@ -246,7 +311,16 @@ export function createWorkbenchState(adapter) {
       const mySeq = ++replaySeq;
       const viewRev = state.view.revision;
       const ref = { round: roundKey, subject: null, event: null, ms: 0, ordinal: 0 };
-      const rep = await adapter.getReplay(ref, viewRev, state.view.digest);
+      let rep;
+      try {
+        rep = await adapter.getReplay(ref, viewRev, state.view.digest);
+      } catch (err) {
+        if (err?.envelope?.code === 'EXPIRED') {
+          purgeExpiredState(err.envelope);
+          return;
+        }
+        throw err;
+      }
       if (mySeq !== replaySeq || viewRev !== state.view?.revision) return;
       if (asCompare) {
         state.compareReplay = rep;

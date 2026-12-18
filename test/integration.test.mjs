@@ -486,7 +486,7 @@ test('Full local ETL -> shard -> loopback server -> loopback adapter -> workbenc
     srv = createLocalServer({
       host: '127.0.0.1',
       port: 0,
-      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z' },
+      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
       dataDir,
       cacheDir,
       nowFn: () => mockNow

@@ -283,6 +283,7 @@ export async function extractLocalReplay(opts) {
 
   const reduced = reducer.finish();
   let targetRound = null;
+  let targetGameSpatialDisabled = false;
   for (const sess of reduced.sessions) {
     if (sess.session !== session || !sess.valid) continue;
     for (const g of sess.games) {
@@ -290,6 +291,7 @@ export async function extractLocalReplay(opts) {
       for (const r of g.rounds) {
         if (r.key === roundKey && r.segmentId === segmentId && r.attempt === attempt) {
           targetRound = r;
+          targetGameSpatialDisabled = Boolean(g.boundsGate?.spatialDisabled || r.spatialDisabled);
           break;
         }
       }
@@ -299,6 +301,11 @@ export async function extractLocalReplay(opts) {
   if (!targetRound) {
     const err = new Error('Requested round not found in valid committed session');
     err.code = 'NO_DATA';
+    throw err;
+  }
+  if (targetGameSpatialDisabled) {
+    const err = new Error('Spatial replay disabled for game exceeding 2% out-of-bounds threshold');
+    err.code = 'OUT_OF_SCOPE';
     throw err;
   }
 

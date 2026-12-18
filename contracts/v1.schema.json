@@ -528,6 +528,16 @@
         "n": { "$ref": "#/$defs/NonNegInt" }
       }
     },
+    "CreditBin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binStart", "eligible", "hits"],
+      "properties": {
+        "binStart": { "$ref": "#/$defs/NonNegInt" },
+        "eligible": { "$ref": "#/$defs/NonNegInt" },
+        "hits": { "$ref": "#/$defs/NonNegInt" }
+      }
+    },
     "Weapon": {
       "type": "object",
       "additionalProperties": false,
@@ -544,7 +554,8 @@
         "windows",
         "shifts",
         "contacts",
-        "neverContact"
+        "neverContact",
+        "creditBins"
       ],
       "properties": {
         "id": { "$ref": "#/$defs/ID" },
@@ -559,7 +570,8 @@
         "windows": { "type": "array", "items": { "$ref": "#/$defs/Breakdown" } },
         "shifts": { "type": "array", "items": { "$ref": "#/$defs/Shift" } },
         "contacts": { "type": "array", "items": { "$ref": "#/$defs/Ref" } },
-        "neverContact": { "$ref": "#/$defs/NonNegInt" }
+        "neverContact": { "$ref": "#/$defs/NonNegInt" },
+        "creditBins": { "type": "array", "items": { "$ref": "#/$defs/CreditBin" } }
       }
     },
     "MapRow": {

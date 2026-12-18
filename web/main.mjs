@@ -19,8 +19,13 @@ async function boot() {
     ? window.__HALFSTEP_ADAPTER__
     : createFictionAdapter(2627);
 
+  let initExpiredEnvelope = null;
   if (typeof adapter.init === 'function') {
-    await adapter.init();
+    try {
+      await adapter.init();
+    } catch (err) {
+      initExpiredEnvelope = err?.envelope ?? { v: 1, code: 'EXPIRED', revision: 0, retryable: false };
+    }
   }
 
   const store = createWorkbenchState(adapter);
@@ -43,7 +48,10 @@ async function boot() {
       const [[xMinMm, yMinMm], [xMaxMm, yMaxMm]] = store.state.activeReplay.round.bounds;
       camera.setBounds([[xMinMm / 10, yMinMm / 10], [xMaxMm / 10, yMaxMm / 10]]);
     }
-    lastRenderMs = canvasApi.render(store.state, mapDef, cursor.getState().currentMs);
+    const footprintBins = store.state.error?.code === 'EXPIRED'
+      ? []
+      : (adapter.getEmpiricalFootprint?.(store.state.query.map) ?? []);
+    lastRenderMs = canvasApi.render(store.state, mapDef, cursor.getState().currentMs, footprintBins);
   }
 
   const cursor = createPlaybackCursor({
@@ -178,7 +186,11 @@ async function boot() {
   ro.observe(stageEl);
 
   store.subscribe((state, reason) => {
-    if (reason === 'boot' || reason === 'query' || reason === 'mark' || reason === 'round' || reason === 'undo' || reason === 'reset' || reason === 'clear-filter') {
+    if (reason === 'expired' || state.error?.code === 'EXPIRED') {
+      cursor.pause();
+      if (compare.isActive()) compare.clear();
+      canvasApi.invalidateBase();
+    } else if (reason === 'boot' || reason === 'query' || reason === 'mark' || reason === 'round' || reason === 'undo' || reason === 'reset' || reason === 'clear-filter') {
       const round = state.activeReplay?.round;
       if (round) {
         const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
@@ -199,8 +211,9 @@ async function boot() {
   compare.attach(window);
   access.attach(window);
 
-  // Restore safe preset fragment in fiction mode only (§7.1)
-  if (adapter.mode === 'fiction' && window.location.hash.length > 1) {
+  if (initExpiredEnvelope) {
+    store.expireSession(initExpiredEnvelope);
+  } else if (adapter.mode === 'fiction' && window.location.hash.length > 1) {
     const params = new URLSearchParams(window.location.hash.slice(1));
     const patch = {};
     if (params.get('layer') && ['origin', 'hold', 'estimate'].includes(params.get('layer'))) {
@@ -226,6 +239,17 @@ async function boot() {
     }
   } else {
     await store.refresh('boot');
+  }
+
+  if (adapter.mode === 'local' && adapter.expiresAt) {
+    const remainingMs = Date.parse(adapter.expiresAt) - Date.now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      store.expireSession({ v: 1, code: 'EXPIRED', revision: store.state.revision, retryable: false });
+    } else if (remainingMs < 2147483647) {
+      window.setTimeout(() => {
+        store.expireSession({ v: 1, code: 'EXPIRED', revision: store.state.revision, retryable: false });
+      }, remainingMs);
+    }
   }
 
   handleResize();

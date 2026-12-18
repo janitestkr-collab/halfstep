@@ -10,6 +10,95 @@ import { CELL_SIZE_CM } from '../fiction/avenues.mjs';
 import { drawFictionBase, drawEmpiricalFootprint } from './footprint.mjs';
 import { indexRoundSamples, samplePlayerAt, formatElapsedMs } from './cursor.mjs';
 
+const NON_DIRECTIONAL_OR_REMOTE_ABILITIES = new Set([
+  'dark-cover',
+  'sky-smoke',
+  'ruse',
+  'nebula-dissipate',
+  'rendezvous',
+  'smoke-veil'
+]);
+
+/**
+ * Compute canonical world-space cm rectangle for a cell [cx, cy] anchored at bounds.min (P1-8).
+ * Matches engine/incidence.mjs cellBoundsCm exactly.
+ *
+ * @param {[number, number]} cell
+ * @param {[[number, number], [number, number]]} boundsCm
+ * @param {number} [cellSizeCm=CELL_SIZE_CM]
+ */
+export function computeCellRectCm(cell, boundsCm, cellSizeCm = CELL_SIZE_CM) {
+  const minX = boundsCm?.[0]?.[0] ?? 0;
+  const minY = boundsCm?.[0]?.[1] ?? 0;
+  return {
+    rx: minX + cell[0] * cellSizeCm,
+    ry: minY + cell[1] * cellSizeCm,
+    rw: cellSizeCm,
+    rh: cellSizeCm,
+  };
+}
+
+/**
+ * Compute validated directional sensitivity fan angles in screen radians strictly from
+ * observed cast view vectors (P1-8, METHODOLOGY.md §3.1).
+ * Suppresses remote/non-directional abilities, near-vertical aim (||v_xy|| < 0.05),
+ * degraded/non-ok poses, timestamp reversals, or >45 deg disagreement.
+ *
+ * @param {{
+ *   casts: any[],
+ *   roundFlags?: string[],
+ *   corridorWidthM?: number
+ * }} params
+ * @returns {{ startScreenRad: number, endScreenRad: number, centerWorldRad: number, spreadDeg: number, lengthCm: number } | null}
+ */
+export function computeValidatedCastFan({ casts = [], roundFlags = [], corridorWidthM = 4 } = {}) {
+  if (Array.isArray(roundFlags) && roundFlags.includes('timestamp_reversal')) {
+    return null;
+  }
+  const bearings = [];
+  for (const c of casts) {
+    if (!c || c.pose?.q !== 'ok' || !Array.isArray(c.pose?.viewPpm) || c.pose.viewPpm.length < 3) {
+      continue;
+    }
+    const ab = String(c.ability ?? '').toLowerCase();
+    if (!ab || NON_DIRECTIONAL_OR_REMOTE_ABILITIES.has(ab)) continue;
+    const vx = c.pose.viewPpm[0] / 1_000_000;
+    const vy = c.pose.viewPpm[1] / 1_000_000;
+    const hNorm = Math.hypot(vx, vy);
+    if (!Number.isFinite(hNorm) || hNorm < 0.05) continue;
+    bearings.push(Math.atan2(vy, vx));
+  }
+  if (bearings.length === 0) return null;
+
+  const ref = bearings[0];
+  let minOff = 0;
+  let maxOff = 0;
+  for (let i = 1; i < bearings.length; i += 1) {
+    let diff = (bearings[i] - ref) % (2 * Math.PI);
+    if (diff > Math.PI) diff -= 2 * Math.PI;
+    if (diff <= -Math.PI) diff += 2 * Math.PI;
+    if (diff < minOff) minOff = diff;
+    if (diff > maxOff) maxOff = diff;
+  }
+  const spreadRad = maxOff - minOff;
+  const spreadDeg = (spreadRad * 180) / Math.PI;
+  if (spreadDeg > 45) return null;
+
+  const halfPadRad = Math.max(spreadRad / 2, (12 * Math.PI) / 180);
+  const centerWorldRad = ref + (minOff + maxOff) / 2;
+  // Canvas Y points downward while world Y points upward -> negate angle for screen space
+  const centerScreenRad = -centerWorldRad;
+  const lengthCm = Math.max(0, Math.min(800, Number(corridorWidthM ?? 4) * 100));
+
+  return {
+    startScreenRad: centerScreenRad - halfPadRad,
+    endScreenRad: centerScreenRad + halfPadRad,
+    centerWorldRad,
+    spreadDeg,
+    lengthCm,
+  };
+}
+
 function createOffscreen(w, h) {
   if (typeof OffscreenCanvas !== 'undefined') {
     return new OffscreenCanvas(w, h);
@@ -164,20 +253,25 @@ export function createCadCanvas(canvasEl, camera) {
     baseDirty = true;
   }
 
-  function ensureBase(mapDef, state) {
+  function ensureBase(mapDef, state, footprintBins = []) {
     const mode = state.mode;
     const camState = camera.getState();
     const boundsKey = state.activeReplay?.round?.bounds ? JSON.stringify(state.activeReplay.round.bounds) : 'default';
-    const key = `${mode}|${mapDef?.id ?? state.query.map}|${boundsKey}|${cssWidth}x${cssHeight}@${dpr}|${camState.zoom.toFixed(4)}|${camState.panX.toFixed(1)},${camState.panY.toFixed(1)}`;
+    const expiredFlag = state.error?.code === 'EXPIRED' ? 'expired' : 'ok';
+    const fpKey = `${footprintBins.length}:${footprintBins[0]?.xCm ?? ''}:${footprintBins[0]?.yCm ?? ''}`;
+    const key = `${mode}|${expiredFlag}|${mapDef?.id ?? state.query.map}|${boundsKey}|${fpKey}|${cssWidth}x${cssHeight}@${dpr}|${camState.zoom.toFixed(4)}|${camState.panX.toFixed(1)},${camState.panY.toFixed(1)}`;
     if (!baseDirty && offscreen && key === lastKey) return;
 
     offscreen = createOffscreen(Math.round(cssWidth * dpr), Math.round(cssHeight * dpr));
     const octx = offscreen.getContext('2d');
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (mode === 'fiction' && mapDef) {
+    if (state.error?.code === 'EXPIRED') {
+      octx.fillStyle = '#F5F5F7';
+      octx.fillRect(0, 0, cssWidth, cssHeight);
+    } else if (mode === 'fiction' && mapDef) {
       drawFictionBase(octx, mapDef, camera, cssWidth, cssHeight);
     } else {
-      drawEmpiricalFootprint(octx, [], camera, cssWidth, cssHeight);
+      drawEmpiricalFootprint(octx, footprintBins, camera, cssWidth, cssHeight);
     }
     lastKey = key;
     baseDirty = false;
@@ -198,10 +292,17 @@ export function createCadCanvas(canvasEl, camera) {
   function drawOriginOverlay(state, mapDef, tMs) {
     const view = state.view;
     if (!view) return;
-    const originMarks = view.marks.filter((m) => m.kind === 'origin');
+    const originMarks = view.marks.filter((m) => m.kind === 'origin' || m.kind === 'fan');
     const selected = state.view.marks.find((m) => m.key === state.selectedMarkKey) ?? originMarks[0];
+    const activeBoundsCm = mapDef?.boundsCm
+      ?? (state.activeReplay?.round?.bounds
+        ? [
+            [state.activeReplay.round.bounds[0][0] / 10, state.activeReplay.round.bounds[0][1] / 10],
+            [state.activeReplay.round.bounds[1][0] / 10, state.activeReplay.round.bounds[1][1] / 10],
+          ]
+        : camera.getState().boundsCm);
 
-    // 1) Blue hatched search corridor along focused lane / cell
+    // 1) Blue hatched search corridor along focused lane / cell (anchored to bounds.min, P1-8)
     if (selected) {
       const laneDef = mapDef?.lanes?.west_cut;
       const isWest = selected.cell[0] === (laneDef?.primaryCell?.[0] ?? 2);
@@ -217,10 +318,7 @@ export function createCadCanvas(canvasEl, camera) {
         ry = laneDef.rectCm[1];
         rh = laneDef.rectCm[3];
       } else {
-        rx = selected.cell[0] * CELL_SIZE_CM;
-        ry = selected.cell[1] * CELL_SIZE_CM;
-        rw = CELL_SIZE_CM;
-        rh = CELL_SIZE_CM;
+        ({ rx, ry, rw, rh } = computeCellRectCm(selected.cell, activeBoundsCm, CELL_SIZE_CM));
       }
       const tl = camera.worldToScreen(rx, ry + rh);
       const br = camera.worldToScreen(rx + rw, ry);
@@ -230,6 +328,7 @@ export function createCadCanvas(canvasEl, camera) {
     }
 
     // 2) Draw origin crosshairs & clickable hotspots for all origin marks
+    const mainRound = state.activeReplay?.round;
     for (const mark of originMarks) {
       const pt = camera.mmToScreen(mark.at);
       const isSel = selected && mark.key === selected.key;
@@ -241,23 +340,37 @@ export function createCadCanvas(canvasEl, camera) {
         mark,
       });
 
-      // Open dashed directional sensitivity fan on the selected origin (§4.1: NO probability label!)
+      // Open dashed directional sensitivity fan ONLY from validated cast bearings (P1-8, §4.1: NO probability label!)
       if (isSel) {
-        const fanRadiusPx = Math.max(54, 1500 * camera.getState().scalePxPerCm);
-        const startAng = Math.PI * 0.36;
-        const endAng = Math.PI * 0.64;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(pt.x, pt.y);
-        ctx.arc(pt.x, pt.y, fanRadiusPx, startAng, endAng);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(0, 102, 204, 0.11)';
-        ctx.fill();
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = '#0066CC';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.restore();
+        const evidenceEventIds = new Set((mark.evidence ?? []).map((e) => e.event).filter(Boolean));
+        const evidenceSubjects = new Set((mark.evidence ?? []).map((e) => e.subject).filter(Boolean));
+        const matchingCasts = (mainRound?.casts ?? []).filter((c) => {
+          if (evidenceEventIds.size > 0 && c.ref?.event && evidenceEventIds.has(c.ref.event)) return true;
+          if (evidenceSubjects.size > 0 && c.ref?.subject && evidenceSubjects.has(c.ref.subject)) {
+            return c.phase === state.query.phase || state.query.phase === null;
+          }
+          return false;
+        });
+        const validatedFan = computeValidatedCastFan({
+          casts: matchingCasts,
+          roundFlags: mainRound?.flags ?? [],
+          corridorWidthM: state.corridorWidthM || 4,
+        });
+        if (validatedFan && validatedFan.lengthCm > 0) {
+          const fanRadiusPx = Math.max(32, validatedFan.lengthCm * camera.getState().scalePxPerCm);
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(pt.x, pt.y);
+          ctx.arc(pt.x, pt.y, fanRadiusPx, validatedFan.startScreenRad, validatedFan.endScreenRad);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(0, 102, 204, 0.11)';
+          ctx.fill();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = '#0066CC';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.restore();
+        }
 
         // Selected crisp circle ring
         ctx.save();
@@ -284,7 +397,6 @@ export function createCadCanvas(canvasEl, camera) {
     }
 
     // 3) Individual cast crosses from the active round (and ghost cast when Compare active!)
-    const mainRound = state.activeReplay?.round;
     if (mainRound) {
       for (const c of mainRound.casts ?? []) {
         if (!c.pose.xy) continue;
@@ -548,15 +660,19 @@ export function createCadCanvas(canvasEl, camera) {
     drawCalloutPill(ctx, landing.x + 16, landing.y, '10.0 m analytical QA (non-empirical)', { accent: true });
   }
 
-  function render(state, mapDef, tMs) {
+  function render(state, mapDef, tMs, footprintBins = []) {
     const t0 = performance.now();
-    ensureBase(mapDef, state);
+    ensureBase(mapDef, state, footprintBins);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
     ctx.drawImage(offscreen, 0, 0, cssWidth, cssHeight);
 
     paintedHotspots = [];
+
+    if (!state.view || state.error?.code === 'EXPIRED') {
+      return performance.now() - t0;
+    }
 
     if (state.query.layer === 'origin') {
       drawOriginOverlay(state, mapDef, tMs);

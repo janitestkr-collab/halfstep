@@ -69,6 +69,7 @@ export function createControls({
     roundReadout: document.getElementById('round-readout'),
     // Filter fields
     fTeam: document.getElementById('filter-team'),
+    fLeague: document.getElementById('filter-league'),
     fMap: document.getElementById('filter-map'),
     fOpponent: document.getElementById('filter-opponent'),
     fPatch: document.getElementById('filter-patch'),
@@ -84,12 +85,48 @@ export function createControls({
     printBrief: document.getElementById('print-brief'),
   };
 
+  function clearFilterSelects() {
+    const selects = [
+      dom.fTeam,
+      dom.fLeague,
+      dom.fMap,
+      dom.fOpponent,
+      dom.fPatch,
+      dom.fSide,
+      dom.fPlayer,
+      dom.fAgent,
+      dom.fWeapon,
+      dom.fAbility,
+    ];
+    for (const sel of selects) {
+      if (sel) sel.replaceChildren();
+    }
+  }
+
   function populateFilterSelects(state) {
+    if (state.error?.code === 'EXPIRED' || !adapter.catalog) {
+      clearFilterSelects();
+      return;
+    }
     const cat = adapter.catalog;
-    if (!cat) return;
 
     const currentTeam = cat.teams.find((t) => t.id === state.query.team) ?? cat.teams[0];
     setOptions(dom.fTeam, cat.teams.map((t) => ({ value: t.id, label: t.name })), state.query.team);
+    if (dom.fLeague) {
+      const teamLeagueIds = Array.isArray(currentTeam?.leagues) && currentTeam.leagues.length > 0
+        ? currentTeam.leagues
+        : (cat.leagues ?? []).map((l) => (typeof l === 'string' ? l : l.id));
+      const leagueItems = teamLeagueIds.map((id) => {
+        const found = (cat.leagues ?? []).find((l) => (typeof l === 'string' ? l === id : l.id === id));
+        return { value: id, label: typeof found === 'string' ? found : (found?.label ?? id) };
+      });
+      setOptions(
+        dom.fLeague,
+        leagueItems,
+        state.query.leagues[0] ?? '',
+        { includeAll: true, allLabel: 'All leagues' }
+      );
+    }
     setOptions(dom.fMap, cat.maps.map((m) => ({ value: m.id, label: m.name })), state.query.map);
     setOptions(
       dom.fOpponent,
@@ -140,46 +177,89 @@ export function createControls({
     dom.fObservedOnly.checked = state.observedOnly;
   }
 
+  async function switchLayer(layer) {
+    const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
+    const defaultAbilities = adapter.mode === 'local' ? (adapter.initialQuery?.abilities ?? []) : ['wire-anchor'];
+    if (layer === 'hold') {
+      await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
+      cursor.seek(12400);
+    } else if (layer === 'estimate') {
+      await store.updateQuery({ layer: 'estimate', phase: null, weapons: [] });
+      cursor.seek(14800);
+    } else {
+      await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities });
+      cursor.seek(-3500);
+    }
+  }
+
+  function createMobileLayerBar(state) {
+    const bar = el('div', 'mobile-layer-bar');
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Mobile view switcher');
+    const items = [
+      { layer: 'origin', label: 'Origins' },
+      { layer: 'hold', label: 'Holds' },
+      { layer: 'estimate', label: 'QA' },
+    ];
+    for (const item of items) {
+      const active = state.query.layer === item.layer;
+      const btn = el('button', active ? 'mobile-layer-btn is-active' : 'mobile-layer-btn', item.label);
+      btn.type = 'button';
+      btn.dataset.mobileLayerBtn = item.layer;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.addEventListener('click', async () => {
+        await switchLayer(item.layer);
+        access.announce(`Switched view to ${item.label}.`);
+      });
+      bar.append(btn);
+    }
+    const resetBtn = el('button', 'mobile-layer-btn', 'Reset');
+    resetBtn.type = 'button';
+    resetBtn.dataset.mobileResetBtn = 'true';
+    resetBtn.addEventListener('click', () => store.resetAll());
+    bar.append(resetBtn);
+    return bar;
+  }
+
   function renderInspectorCard(state) {
     const card = dom.inspectorCard;
     card.replaceChildren();
     const view = state.view;
 
     if (state.error) {
+      const isExpired = state.error.code === 'EXPIRED';
       card.append(
-        el('h2', 'card-action', `Error (${state.error.code})`),
-        el('p', 'card-caption', 'Query did not complete. Retry or reset filters.')
+        el('h2', 'card-action', isExpired ? 'Local license expired (EXPIRED)' : `Error (${state.error.code})`),
+        el(
+          'p',
+          'card-caption',
+          isExpired
+            ? 'Local licensed session ended. Volatile views, replays, filters, and print brief were cleared.'
+            : 'Query did not complete. Retry or reset filters.'
+        )
       );
-      const retryBtn = el('button', 'btn-primary', 'Retry query');
-      retryBtn.type = 'button';
-      retryBtn.addEventListener('click', () => store.refresh('retry'));
-      card.append(retryBtn);
+      if (!isExpired) {
+        const retryBtn = el('button', 'btn-primary', 'Retry query');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => store.refresh('retry'));
+        card.append(retryBtn);
+      }
       return;
     }
 
     if (!view) {
-      card.append(el('p', 'card-caption', 'Loading synthetic fixture...'));
+      card.append(el('p', 'card-caption', state.mode === 'local' ? 'Loading local session...' : 'Loading synthetic fixture...'));
       return;
     }
+
+    card.append(createMobileLayerBar(state));
 
     const mark = store.getSelectedMark();
     const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
     const primaryWeapon = view.profiles.find((p) => p.id === (state.query.weapons[0] || defaultWeapon)) ?? view.profiles[0];
+    const hasHoldWindows = Boolean(primaryWeapon && primaryWeapon.windows.some((w) => w.start > 0));
 
-    // Empty state (§7.1)
-    if (!mark && state.query.layer !== 'estimate') {
-      card.append(
-        el('h2', 'card-action', 'No eligible rounds'),
-        el('p', 'card-caption', 'No rounds matched this combination of filters.')
-      );
-      const clearBtn = el('button', 'btn-primary', 'Clear most restrictive filter');
-      clearBtn.type = 'button';
-      clearBtn.addEventListener('click', () => store.clearMostRestrictiveFilter());
-      card.append(clearBtn);
-      return;
-    }
-
-    if (state.query.layer === 'hold' && primaryWeapon) {
+    if (state.query.layer === 'hold' && primaryWeapon && (mark || hasHoldWindows)) {
       // View B: The Exception (8/10, 1/10, 2/8)
       const grid = el('div', 'bin-grid');
       for (const w of primaryWeapon.windows) {
@@ -204,6 +284,7 @@ export function createControls({
         state.compareLatched ? 'Comparing (release latch)' : 'Hold Space to compare'
       );
       cmpBtn.type = 'button';
+      cmpBtn.dataset.focusId = 'card-compare';
       cmpBtn.setAttribute('data-compare-trigger', 'true');
       cmpBtn.setAttribute('aria-pressed', String(state.compareActive));
       cmpBtn.addEventListener('pointerdown', () => compare.setPointerHold(true));
@@ -215,6 +296,7 @@ export function createControls({
 
       const drawerBtn = el('button', 'btn-disclosure', 'Evidence and Economy');
       drawerBtn.type = 'button';
+      drawerBtn.dataset.focusId = 'card-evidence-economy';
       drawerBtn.setAttribute('aria-expanded', String(state.inspectOpen));
       drawerBtn.addEventListener('click', () => toggleInspect(true, 'economy', drawerBtn));
       card.append(drawerBtn);
@@ -222,21 +304,42 @@ export function createControls({
     }
 
     if (state.query.layer === 'estimate') {
+      const isFictionQa = state.mode === 'fiction' && view.marks.some((m) => m.kind === 'estimate');
       const headline = el('div', 'stat-headline');
       headline.append(
-        el('strong', 'stat-figure', '10.0 m'),
-        el('span', 'stat-unit', 'analytical QA')
+        el('strong', 'stat-figure', isFictionQa ? '10.0 m' : 'Withheld'),
+        el('span', 'stat-unit', isFictionQa ? 'analytical QA' : 'unpromoted')
       );
       card.append(
         headline,
         el('h2', 'card-action', 'Production landing withheld'),
-        el('p', 'card-caption', 'Illustrative free-fall geometry check (T = 0.50 s). Not empirical validation.')
+        el(
+          'p',
+          'card-caption',
+          isFictionQa
+            ? 'Illustrative free-fall geometry check (T = 0.50 s). Not empirical validation.'
+            : 'No promoted calibrated impact model under current filters; utility origins are not substituted.'
+        )
       );
       const drawerBtn = el('button', 'btn-disclosure', 'Impact and Rehearsal');
       drawerBtn.type = 'button';
+      drawerBtn.dataset.focusId = 'card-impact-rehearsal';
       drawerBtn.setAttribute('aria-expanded', String(state.inspectOpen));
       drawerBtn.addEventListener('click', () => toggleInspect(true, 'rehearsal', drawerBtn));
       card.append(drawerBtn);
+      return;
+    }
+
+    // Empty state (§7.1)
+    if (!mark) {
+      card.append(
+        el('h2', 'card-action', 'No eligible rounds'),
+        el('p', 'card-caption', 'No rounds matched this combination of filters.')
+      );
+      const clearBtn = el('button', 'btn-primary', 'Clear most restrictive filter');
+      clearBtn.type = 'button';
+      clearBtn.addEventListener('click', () => store.clearMostRestrictiveFilter());
+      card.append(clearBtn);
       return;
     }
 
@@ -253,6 +356,7 @@ export function createControls({
     const watchBtn = el('button', 'btn-primary', 'Watch round');
     watchBtn.type = 'button';
     watchBtn.id = 'btn-watch-round';
+    watchBtn.dataset.focusId = 'card-watch-round';
     watchBtn.addEventListener('click', async () => {
       await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
       cursor.seek(12400);
@@ -266,12 +370,14 @@ export function createControls({
       state.compareLatched ? 'Comparing R15' : 'Compare (Space)'
     );
     cmpBtn.type = 'button';
+    cmpBtn.dataset.focusId = 'card-compare';
     cmpBtn.setAttribute('data-compare-trigger', 'true');
     cmpBtn.setAttribute('aria-pressed', String(state.compareActive));
     cmpBtn.addEventListener('click', () => compare.toggleLatch());
 
     const evBtn = el('button', 'btn-subtle', 'Evidence');
     evBtn.type = 'button';
+    evBtn.dataset.focusId = 'card-evidence';
     evBtn.addEventListener('click', () => toggleInspect(true, 'evidence', evBtn));
     footerActions.append(cmpBtn, evBtn);
 
@@ -285,8 +391,9 @@ export function createControls({
   }
 
   function renderInspectDrawer(state) {
-    dom.inspectDrawer.hidden = !state.inspectOpen;
-    dom.inspectBtn.setAttribute('aria-expanded', String(state.inspectOpen));
+    const expired = state.error?.code === 'EXPIRED';
+    dom.inspectDrawer.hidden = !state.inspectOpen || expired;
+    dom.inspectBtn.setAttribute('aria-expanded', String(state.inspectOpen && !expired));
 
     for (const tab of dom.inspectTabs) {
       const active = tab.dataset.inspectTab === state.inspectTab;
@@ -294,8 +401,11 @@ export function createControls({
       tab.classList.toggle('is-active', active);
     }
 
-    if (!state.inspectOpen || !state.view) return;
     const body = dom.inspectBody;
+    if (!state.inspectOpen || !state.view || expired) {
+      body.replaceChildren();
+      return;
+    }
     body.replaceChildren();
 
     const view = state.view;
@@ -393,8 +503,15 @@ export function createControls({
         return;
       }
 
+      const isOperatorThreshold = weapon.id === 'operator' || weapon.id === 'long-rifle';
       body.append(
-        el('h3', 'drawer-subhead', `Possession and $4,700 Threshold (${weapon.id})`),
+        el(
+          'h3',
+          'drawer-subhead',
+          isOperatorThreshold
+            ? `Possession and $4,700 Operator Threshold (${weapon.id})`
+            : `Possession and 500-Credit Affordability Bins (${weapon.id})`
+        ),
         el(
           'p',
           'drawer-note',
@@ -402,54 +519,94 @@ export function createControls({
         )
       );
 
-      const econTable = el('table', 'data-table');
-      const cap = document.createElement('caption');
-      cap.textContent = 'New-at-barrier weapon adoption by starting credits (carries excluded)';
-      econTable.append(cap);
+      if (isOperatorThreshold) {
+        const econTable = el('table', 'data-table');
+        const cap = document.createElement('caption');
+        cap.textContent = 'New at barrier (source unknown) by starting credits (carries excluded)';
+        econTable.append(cap);
 
-      const thead = document.createElement('thead');
-      const htr = document.createElement('tr');
-      for (const h of ['Cohort', 'New at barrier', 'Rate']) {
-        const th = el('th', null, h);
-        th.scope = 'col';
-        htr.append(th);
-      }
-      thead.append(htr);
-      const tbody = document.createElement('tbody');
-      const rows = [
-        ['Credits >= $4,700', `${weapon.rich.hits}/${weapon.rich.eligible}`, weapon.rich.eligible ? `${((100 * weapon.rich.hits) / weapon.rich.eligible).toFixed(1)}%` : 'n/a'],
-        ['Credits < $4,700 (gifted)', `${weapon.low.hits}/${weapon.low.eligible}`, weapon.low.eligible ? `${((100 * weapon.low.hits) / weapon.low.eligible).toFixed(1)}%` : 'n/a'],
-        ['Saved into range', `${weapon.saved.hits}/${weapon.saved.eligible}`, weapon.saved.eligible ? `${((100 * weapon.saved.hits) / weapon.saved.eligible).toFixed(1)}%` : 'n/a'],
-      ];
-      for (const r of rows) {
-        const tr = document.createElement('tr');
-        const th = el('th', null, r[0]);
-        th.scope = 'row';
-        tr.append(th, el('td', 'num', r[1]), el('td', 'num', r[2]));
-        tbody.append(tr);
-      }
-      econTable.append(thead, tbody);
-      body.append(econTable);
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        for (const h of ['Cohort', 'New at barrier', 'Rate']) {
+          const th = el('th', null, h);
+          th.scope = 'col';
+          htr.append(th);
+        }
+        thead.append(htr);
+        const tbody = document.createElement('tbody');
+        const rows = [
+          ['Credits >= $4,700', `${weapon.rich.hits}/${weapon.rich.eligible}`, weapon.rich.eligible > 0 ? `${((100 * weapon.rich.hits) / weapon.rich.eligible).toFixed(1)}%` : 'N=0 (no eligible)'],
+          ['Credits < $4,700 (source unknown)', `${weapon.low.hits}/${weapon.low.eligible}`, weapon.low.eligible > 0 ? `${((100 * weapon.low.hits) / weapon.low.eligible).toFixed(1)}%` : 'N=0 (no eligible)'],
+          ['Saved into range', `${weapon.saved.hits}/${weapon.saved.eligible}`, weapon.saved.eligible > 0 ? `${((100 * weapon.saved.hits) / weapon.saved.eligible).toFixed(1)}%` : 'N=0 (no eligible)'],
+        ];
+        for (const r of rows) {
+          const tr = document.createElement('tr');
+          const th = el('th', null, r[0]);
+          th.scope = 'row';
+          tr.append(th, el('td', 'num', r[1]), el('td', 'num', r[2]));
+          tbody.append(tr);
+        }
+        econTable.append(thead, tbody);
+        body.append(econTable);
 
-      // Hypothetical opponent budget slider (§5.1)
-      const budgetWrap = el('div', 'control-group');
-      const budgetLabel = el('label', 'control-label', `Hypothetical opponent budget: $${state.budgetSlider}`);
-      budgetLabel.htmlFor = 'slider-budget';
-      const budgetInput = document.createElement('input');
-      budgetInput.id = 'slider-budget';
-      budgetInput.type = 'range';
-      budgetInput.min = '2000';
-      budgetInput.max = '9000';
-      budgetInput.step = '100';
-      budgetInput.value = String(state.budgetSlider);
-      budgetInput.addEventListener('input', () => {
-        store.setLocalUi({ budgetSlider: Number(budgetInput.value) }, 'budget');
-      });
-      const conditionalNote = state.budgetSlider >= 4700
-        ? `Above threshold: observed conditional new-holder rate ${weapon.rich.eligible ? ((100 * weapon.rich.hits) / weapon.rich.eligible).toFixed(1) : '0.0'}% (source unknown without purchase events).`
-        : `Below threshold: non-zero low-credit holders (${weapon.low.hits}/${weapon.low.eligible}) show teammate drops still occur.`;
-      budgetWrap.append(budgetLabel, budgetInput, el('p', 'drawer-note', conditionalNote));
-      body.append(budgetWrap);
+        // Hypothetical opponent budget slider (§5.1)
+        const budgetWrap = el('div', 'control-group');
+        const budgetLabel = el('label', 'control-label', `Hypothetical opponent budget: $${state.budgetSlider}`);
+        budgetLabel.htmlFor = 'slider-budget';
+        const budgetInput = document.createElement('input');
+        budgetInput.id = 'slider-budget';
+        budgetInput.type = 'range';
+        budgetInput.min = '2000';
+        budgetInput.max = '9000';
+        budgetInput.step = '100';
+        budgetInput.value = String(state.budgetSlider);
+        budgetInput.addEventListener('input', () => {
+          store.setLocalUi({ budgetSlider: Number(budgetInput.value) }, 'budget');
+        });
+        let conditionalNote;
+        if (state.budgetSlider >= 4700) {
+          conditionalNote = weapon.rich.eligible === 0
+            ? 'Above $4,700 threshold: N=0 eligible player-rounds observed.'
+            : `Above $4,700 threshold: ${weapon.rich.hits}/${weapon.rich.eligible} (${((100 * weapon.rich.hits) / weapon.rich.eligible).toFixed(1)}%) new at barrier (source unknown without purchase events).`;
+        } else if (weapon.low.eligible === 0) {
+          conditionalNote = 'Below $4,700 threshold: N=0 eligible player-rounds observed.';
+        } else if (weapon.low.hits === 0) {
+          conditionalNote = `Below $4,700 threshold: 0/${weapon.low.eligible} new at barrier (0 observed; source unknown without purchase events).`;
+        } else {
+          conditionalNote = `Below $4,700 threshold: ${weapon.low.hits}/${weapon.low.eligible} new at barrier (source unknown; purchase or drop events not recorded).`;
+        }
+        budgetWrap.append(budgetLabel, budgetInput, el('p', 'drawer-note', conditionalNote));
+        body.append(budgetWrap);
+      } else {
+        const bins = Array.isArray(weapon.creditBins) ? weapon.creditBins : [];
+        if (bins.length === 0) {
+          body.append(el('p', 'drawer-note', 'No eligible player-rounds with starting credits observed (N=0).'));
+        } else {
+          const binTable = el('table', 'data-table');
+          const cap = document.createElement('caption');
+          cap.textContent = 'New at barrier (source unknown) by 500-credit bin (carries excluded)';
+          binTable.append(cap);
+          const thead = document.createElement('thead');
+          const htr = document.createElement('tr');
+          for (const h of ['Starting credits', 'New at barrier', 'Rate']) {
+            const th = el('th', null, h);
+            th.scope = 'col';
+            htr.append(th);
+          }
+          thead.append(htr);
+          const tbody = document.createElement('tbody');
+          for (const b of bins) {
+            const tr = document.createElement('tr');
+            const th = el('th', null, `$${b.binStart}–$${b.binStart + 499}`);
+            th.scope = 'row';
+            const rate = b.eligible > 0 ? `${((100 * b.hits) / b.eligible).toFixed(1)}%` : 'N=0';
+            tr.append(th, el('td', 'num', `${b.hits}/${b.eligible}`), el('td', 'num', rate));
+            tbody.append(tr);
+          }
+          binTable.append(thead, tbody);
+          body.append(binTable);
+        }
+      }
 
       // Carriers & between-round shifts
       body.append(el('h3', 'drawer-subhead', 'Opening carriers and shifts'));
@@ -706,21 +863,9 @@ export function createControls({
 
   function bindEvents() {
     // Top layer switcher
-    const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
-    const defaultAbilities = adapter.mode === 'local' ? (adapter.initialQuery?.abilities ?? []) : ['wire-anchor'];
     for (const btn of dom.layerBtns) {
       btn.addEventListener('click', async () => {
-        const layer = btn.dataset.layerBtn;
-        if (layer === 'hold') {
-          await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
-          cursor.seek(12400);
-        } else if (layer === 'estimate') {
-          await store.updateQuery({ layer: 'estimate', phase: null, weapons: [] });
-          cursor.seek(14800);
-        } else {
-          await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities });
-          cursor.seek(-3500);
-        }
+        await switchLayer(btn.dataset.layerBtn);
         access.announce(`Switched view to ${btn.textContent}.`);
       });
     }
@@ -768,6 +913,11 @@ export function createControls({
 
     // Filter selects
     dom.fTeam.addEventListener('change', () => store.updateQuery({ team: dom.fTeam.value }));
+    if (dom.fLeague) {
+      dom.fLeague.addEventListener('change', () => {
+        store.updateQuery({ leagues: dom.fLeague.value ? [dom.fLeague.value] : [] });
+      });
+    }
     dom.fMap.addEventListener('change', () => {
       store.updateQuery({ map: dom.fMap.value });
       camera.fit();
@@ -817,7 +967,15 @@ export function createControls({
     dom.filtersPanel.hidden = !state.filtersOpen;
     dom.filtersBtn.setAttribute('aria-expanded', String(state.filtersOpen));
 
-    dom.provenancePill.textContent = state.mode === 'fiction' ? 'Synthetic example' : 'Local licensed';
+    const localScope = state.view?.scope ?? adapter.scope;
+    dom.provenancePill.textContent =
+      state.mode === 'fiction'
+        ? 'Synthetic example'
+        : state.error?.code === 'EXPIRED'
+          ? 'Local expired'
+          : localScope === 'partial'
+            ? 'Local licensed (partial)'
+            : 'Local licensed';
 
     if (state.notice) {
       dom.noticeBanner.hidden = false;

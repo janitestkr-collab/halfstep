@@ -857,7 +857,9 @@ export function reduceWeaponProfile(rounds, teamId, weaponId) {
 
   let prevSingleHolder = null;
   let prevGame = null;
-  const threshold = weaponId === 'heavy-lmg' ? 3200 : 4700;
+  const isLongRifle = weaponId === 'long-rifle';
+  const threshold = 4700;
+  const creditBinsMap = new Map();
 
   for (const round of rounds) {
     const teamActors = round.actors.filter((a) => a.team === teamId);
@@ -886,17 +888,27 @@ export function reduceWeaponProfile(rounds, teamId, weaponId) {
       if (isCarry) continue; // exclude carries from new-at-barrier rate
       const isNew = Boolean(span);
       if (actor.prepCredits != null) {
-        if (actor.prepCredits >= threshold) {
-          richEligible += 1;
-          if (isNew) richHits += 1;
-        } else {
-          lowEligible += 1;
-          if (isNew) lowHits += 1;
+        if (isLongRifle) {
+          if (actor.prepCredits >= threshold) {
+            richEligible += 1;
+            if (isNew) richHits += 1;
+          } else {
+            lowEligible += 1;
+            if (isNew) lowHits += 1;
+          }
+          if (actor.prepCredits >= threshold && (round.number === 3 || round.number === 6)) {
+            savedEligible += 1;
+            if (isNew) savedHits += 1;
+          }
         }
-        if (actor.prepCredits >= threshold && (round.number === 3 || round.number === 6)) {
-          savedEligible += 1;
-          if (isNew) savedHits += 1;
+        const binStart = Math.floor(actor.prepCredits / 500) * 500;
+        let bin = creditBinsMap.get(binStart);
+        if (!bin) {
+          bin = { binStart, eligible: 0, hits: 0 };
+          creditBinsMap.set(binStart, bin);
         }
+        bin.eligible += 1;
+        if (isNew) bin.hits += 1;
       }
     }
 
@@ -1125,6 +1137,7 @@ export function reduceWeaponProfile(rounds, teamId, weaponId) {
     shifts,
     contacts,
     neverContact,
+    creditBins: [...creditBinsMap.values()].sort((a, b) => a.binStart - b.binStart),
   };
 }
 

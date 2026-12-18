@@ -7,6 +7,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const DEFAULT_REQUIRED_SCOPE_PREFIXES = Object.freeze(['engine/', 'local/', 'web/']);
+
+function isRuleEnabled(rule, disabledRuleIds) {
+  if (!rule || typeof rule !== 'object') return false;
+  if (rule.enabled === false) return false;
+  if (rule.defaultConfiguration && rule.defaultConfiguration.enabled === false) return false;
+  if (typeof rule.id === 'string' && disabledRuleIds.has(rule.id)) return false;
+  return true;
+}
+
 /**
  * Verify a parsed SARIF 2.1.0 report object against §11.1.4 requirements.
  * @param {any} sarif
@@ -19,7 +29,8 @@ export function verifySarifObject(sarif, opts = {}) {
       status: 'HOLD',
       failures: ['missing_or_empty_sarif_runs'],
       totalResults: null,
-      enabledRules: 0
+      enabledRules: 0,
+      scannedArtifactCount: 0
     };
   }
 
@@ -31,12 +42,8 @@ export function verifySarifObject(sarif, opts = {}) {
 
   for (let i = 0; i < sarif.runs.length; i++) {
     const run = sarif.runs[i];
-    const driver = run?.tool?.driver;
-    const rules = Array.isArray(driver?.rules) ? driver.rules : [];
-    const extRules = (run?.tool?.extensions ?? []).flatMap((ext) => (Array.isArray(ext?.rules) ? ext.rules : []));
-    enabledRules += rules.length + extRules.length;
-
     const invocations = Array.isArray(run?.invocations) ? run.invocations : [];
+    const disabledRuleIds = new Set();
     for (const inv of invocations) {
       if (inv?.executionSuccessful === true) completedInvocations++;
       else failures.push(`run[${i}]: invocation did not complete successfully`);
@@ -48,11 +55,29 @@ export function verifySarifObject(sarif, opts = {}) {
           failures.push(`run[${i}]: tool execution error: ${n.message?.text ?? 'unknown'}`);
         }
       }
+
+      const overrides = Array.isArray(inv?.ruleConfigurationOverrides) ? inv.ruleConfigurationOverrides : [];
+      for (const ov of overrides) {
+        if (ov?.configuration?.enabled === false && typeof ov?.descriptor?.id === 'string') {
+          disabledRuleIds.add(ov.descriptor.id);
+        }
+      }
+    }
+
+    const driver = run?.tool?.driver;
+    const rules = Array.isArray(driver?.rules) ? driver.rules : [];
+    const extRules = (run?.tool?.extensions ?? []).flatMap((ext) => (Array.isArray(ext?.rules) ? ext.rules : []));
+    for (const rule of [...rules, ...extRules]) {
+      if (isRuleEnabled(rule, disabledRuleIds)) {
+        enabledRules++;
+      }
     }
 
     for (const art of run?.artifacts ?? []) {
       const uri = art?.location?.uri;
-      if (typeof uri === 'string') scannedArtifacts.add(uri.replace(/\\/g, '/'));
+      if (typeof uri === 'string' && uri.trim().length > 0) {
+        scannedArtifacts.add(uri.replace(/\\/g, '/'));
+      }
     }
 
     const results = Array.isArray(run?.results) ? run.results : [];
@@ -62,9 +87,10 @@ export function verifySarifObject(sarif, opts = {}) {
   if (completedInvocations === 0) failures.push('no_completed_invocation');
   if (enabledRules <= 0) failures.push('zero_enabled_inspections');
   if (totalResults > 0) failures.push(`nonzero_findings_${totalResults}`);
+  if (scannedArtifacts.size === 0) failures.push('zero_scanned_artifacts');
 
   const required = opts.requiredScopePrefixes ?? [];
-  if (required.length > 0 && scannedArtifacts.size > 0) {
+  if (required.length > 0) {
     for (const prefix of required) {
       const found = Array.from(scannedArtifacts).some((u) => u.startsWith(prefix) || u.includes(`/${prefix}`));
       if (!found) failures.push(`missing_expected_scope_${prefix}`);
@@ -119,7 +145,7 @@ function main() {
     return;
   }
 
-  const res = verifySarifObject(parsed);
+  const res = verifySarifObject(parsed, { requiredScopePrefixes: DEFAULT_REQUIRED_SCOPE_PREFIXES });
   console.log(JSON.stringify({ tool: 'verify-sarif', ...res }, null, 2));
   if (res.status !== 'PASS') process.exitCode = 1;
 }

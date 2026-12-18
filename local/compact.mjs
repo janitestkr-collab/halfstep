@@ -12,9 +12,92 @@ import {
   computeCorpusDigest
 } from '../contracts/canonical.mjs';
 import { checkDiskBudget } from './paths.mjs';
+import { FOOTPRINT_BIN_SIZE_CM, pointToCell } from '../engine/incidence.mjs';
+import { TRACKED_WEAPONS, hasWeapon, normalizeWeaponId } from '../engine/possession.mjs';
 
-export const SHARD_FORMAT_VERSION = 1;
+export const SHARD_FORMAT_VERSION = 2;
 const MANIFEST_FILENAME = 'manifest.json';
+
+function extractCompactHolderSamples(round) {
+  if (round.holderSamples && (!Array.isArray(round.snapshots) || round.snapshots.length === 0)) {
+    return round.holderSamples;
+  }
+  const trackedSet = new Set(TRACKED_WEAPONS);
+  const holderIds = new Set();
+  for (const a of round.actors ?? []) {
+    for (const w of TRACKED_WEAPONS) {
+      if (hasWeapon(a.items, w) === true) {
+        holderIds.add(String(a.id));
+        break;
+      }
+    }
+  }
+  for (const ev of round.weaponEvents ?? []) {
+    if (!ev.reversed && ev.kind === 'pickup' && trackedSet.has(normalizeWeaponId(ev.itemId)) && ev.playerId) {
+      holderIds.add(String(ev.playerId));
+    }
+  }
+  if (holderIds.size === 0 || !Array.isArray(round.snapshots) || round.snapshots.length === 0) {
+    return {};
+  }
+
+  /** @type {Record<string, Array<{ tMs: number, ordinal: number, x: number, y: number }>>} */
+  const out = {};
+  for (const pid of holderIds) out[pid] = [];
+
+  for (const snap of round.snapshots) {
+    if (!Array.isArray(snap.players) || snap.players.length !== 10) continue;
+    if (snap.tMs < 0) continue;
+    for (const p of snap.players) {
+      const pid = String(p.id);
+      if (!holderIds.has(pid)) continue;
+      if (p.alive === false || p.x === null || p.y === null) continue;
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      out[pid].push({
+        tMs: snap.tMs,
+        ordinal: snap.ordinal,
+        x: p.x,
+        y: p.y
+      });
+    }
+  }
+
+  return out;
+}
+
+function extractMovementBins2m(round, spatialDisabled) {
+  if (spatialDisabled || !round.bounds) return [];
+  if (Array.isArray(round.movementBins2m) && (!Array.isArray(round.snapshots) || round.snapshots.length === 0)) {
+    return round.movementBins2m;
+  }
+  const seen = new Set();
+  const bins = [];
+  const addPoint = (x, y) => {
+    const cell = pointToCell({ x, y }, round.bounds, FOOTPRINT_BIN_SIZE_CM);
+    if (!cell) return;
+    const key = `${cell[0]},${cell[1]}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    bins.push(cell);
+  };
+
+  if (Array.isArray(round.snapshots) && round.snapshots.length > 0) {
+    for (const snap of round.snapshots) {
+      for (const p of snap.players ?? []) {
+        if (p.alive === false || p.x === null || p.y === null) continue;
+        addPoint(p.x, p.y);
+      }
+    }
+  } else {
+    for (const a of round.actors ?? []) {
+      if (a.alive === false || !a.barrierPos) continue;
+      addPoint(a.barrierPos.x, a.barrierPos.y);
+    }
+  }
+
+  bins.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  return bins;
+}
 
 /**
  * Strip heavy all-player movement histories before writing a compact private shard (§9).
@@ -102,6 +185,12 @@ export function compactSeriesPayload(reducedSeries, opts = {}) {
           damages: r.damages,
           kills: r.kills,
           weaponEvents: r.weaponEvents,
+          spatialDisabled: Boolean(g.boundsGate?.spatialDisabled || r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct')),
+          holderSamples: extractCompactHolderSamples(r),
+          movementBins2m: extractMovementBins2m(
+            r,
+            Boolean(g.boundsGate?.spatialDisabled || r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct'))
+          ),
           holdSummaries: opts.holdExtractor ? opts.holdExtractor(r) : null,
           beats: r.beats,
           flags: r.flags
@@ -126,6 +215,7 @@ export function loadManifest(cacheDir) {
       qualityRulesVersion: QUALITY_RULES_VERSION,
       scope: 'partial',
       corpusDigest: null,
+      quarantinedSeries: [],
       entries: {}
     };
   }
@@ -145,10 +235,32 @@ export function loadManifest(cacheDir) {
       qualityRulesVersion: QUALITY_RULES_VERSION,
       scope: 'partial',
       corpusDigest: null,
+      quarantinedSeries: [],
       entries: {}
     };
   }
+  if (!Array.isArray(parsed.quarantinedSeries)) parsed.quarantinedSeries = [];
   return parsed;
+}
+
+/**
+ * Remove a stale or quarantined series entry from manifest and delete its cached shard file.
+ * @param {string} cacheDir
+ * @param {ReturnType<typeof loadManifest>} manifest
+ * @param {string} seriesId
+ */
+export function removeManifestEntry(cacheDir, manifest, seriesId) {
+  if (manifest?.entries && Object.prototype.hasOwnProperty.call(manifest.entries, seriesId)) {
+    delete manifest.entries[seriesId];
+  }
+  const shardPath = path.join(cacheDir, 'shards', `${seriesId}.hstep.zst`);
+  try {
+    if (fs.existsSync(shardPath)) {
+      fs.unlinkSync(shardPath);
+    }
+  } catch {
+    // ignore unlink error
+  }
 }
 
 /**

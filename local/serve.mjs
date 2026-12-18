@@ -14,6 +14,7 @@ import {
   validateReplay
 } from '../contracts/validate.mjs';
 import { executeViewQuery } from '../engine/query.mjs';
+import { FOOTPRINT_BIN_SIZE_CM, FOOTPRINT_MIN_ROUNDS, pointToCell } from '../engine/incidence.mjs';
 import { checkLicense } from './expiry.mjs';
 import { BoundedLru, loadManifest, readCompactShard } from './compact.mjs';
 import { loadIndexes, resolveSquadPresets } from './indexes.mjs';
@@ -102,23 +103,103 @@ function injectLoopbackHtml(html, nonce) {
   return out;
 }
 
+const LOCAL_REHEARSAL_COMPS = [
+  {
+    id: 'comp-recon-flash',
+    label: 'Recon + Flash',
+    agents: ['sova', 'breach', 'omen', 'jett', 'vyse'],
+    counterAbilities: ['recon-bolt', 'flashpoint']
+  },
+  {
+    id: 'comp-no-counter',
+    label: 'No counter utility',
+    agents: ['reyna', 'chamber', 'sage', 'deadlock', 'iso'],
+    counterAbilities: []
+  }
+];
+
+function computeLocalFootprints(rounds) {
+  /** @type {Map<string, { bounds: any, counts: Map<string, { bx: number, by: number, count: number }> }>} */
+  const byMap = new Map();
+  for (const r of rounds ?? []) {
+    const isDisabled = Boolean(r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct'));
+    if (isDisabled || !r.bounds?.min || !r.bounds?.max) continue;
+    const mapId = String(r.map ?? '').toLowerCase();
+    if (!mapId) continue;
+
+    let entry = byMap.get(mapId);
+    if (!entry) {
+      entry = { bounds: r.bounds, counts: new Map() };
+      byMap.set(mapId, entry);
+    }
+
+    const seenInRound = new Set();
+    const recordBin = (bx, by) => {
+      const k = `${bx},${by}`;
+      if (seenInRound.has(k)) return;
+      seenInRound.add(k);
+      let bin = entry.counts.get(k);
+      if (!bin) {
+        bin = { bx, by, count: 0 };
+        entry.counts.set(k, bin);
+      }
+      bin.count++;
+    };
+
+    if (Array.isArray(r.movementBins2m) && r.movementBins2m.length > 0) {
+      for (const [bx, by] of r.movementBins2m) {
+        recordBin(bx, by);
+      }
+    } else if (Array.isArray(r.snapshots) && r.snapshots.length > 0) {
+      for (const snap of r.snapshots) {
+        for (const p of snap.players ?? []) {
+          if (p.alive === false || p.x === null || p.y === null) continue;
+          const cell = pointToCell({ x: p.x, y: p.y }, entry.bounds, FOOTPRINT_BIN_SIZE_CM);
+          if (cell) recordBin(cell[0], cell[1]);
+        }
+      }
+    }
+  }
+
+  /** @type {Record<string, Array<{ xCm: number, yCm: number, rounds: number }>>} */
+  const out = {};
+  for (const [mapId, { bounds, counts }] of byMap.entries()) {
+    const bins = [];
+    for (const c of counts.values()) {
+      if (c.count >= FOOTPRINT_MIN_ROUNDS) {
+        bins.push({
+          xCm: bounds.min.x + c.bx * FOOTPRINT_BIN_SIZE_CM,
+          yCm: bounds.min.y + c.by * FOOTPRINT_BIN_SIZE_CM,
+          rounds: c.count
+        });
+      }
+    }
+    bins.sort((a, b) => (a.xCm !== b.xCm ? a.xCm - b.xCm : a.yCm - b.yCm));
+    out[mapId] = bins;
+  }
+  return out;
+}
+
 function buildLocalSessionCatalog(rounds, indexes, presets) {
   const teamMap = new Map();
   const mapSet = new Set();
+  const leagueSet = new Set();
   const patchSet = new Set();
   const abilitySet = new Set();
 
   for (const r of rounds ?? []) {
     if (r.map) mapSet.add(String(r.map));
+    if (r.league) leagueSet.add(String(r.league));
     if (r.patch) patchSet.add(String(r.patch));
     for (const a of r.actors ?? []) {
       const tid = String(a.team);
       let entry = teamMap.get(tid);
       if (!entry) {
         const metaTeam = indexes?.valTeams?.get(tid);
-        entry = { id: tid, name: metaTeam?.name ?? tid, rosterMap: new Map() };
+        entry = { id: tid, name: metaTeam?.name ?? tid, rosterMap: new Map(), leagueSet: new Set() };
         teamMap.set(tid, entry);
       }
+      if (r.league) entry.leagueSet.add(String(r.league));
       if (!entry.rosterMap.has(a.id)) {
         const metaPlayer = indexes?.valPlayers?.get(a.id);
         entry.rosterMap.set(a.id, {
@@ -134,16 +215,24 @@ function buildLocalSessionCatalog(rounds, indexes, presets) {
   }
 
   const teams = Array.from(teamMap.values())
-    .map((t) => ({
-      id: t.id,
-      name: t.name,
-      roster: Array.from(t.rosterMap.values()).sort((a, b) => a.name.localeCompare(b.name))
-    }))
+    .map((t) => {
+      const leagues = Array.from(t.leagueSet).sort();
+      return {
+        id: t.id,
+        name: t.name,
+        league: leagues[0] ?? null,
+        leagues,
+        roster: Array.from(t.rosterMap.values()).sort((a, b) => a.name.localeCompare(b.name))
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const maps = Array.from(mapSet)
     .sort()
     .map((id) => ({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }));
+  const leagues = Array.from(leagueSet)
+    .sort()
+    .map((id) => ({ id, label: id }));
   const patches = Array.from(patchSet).sort();
   const abilities = Array.from(abilitySet)
     .sort()
@@ -154,28 +243,32 @@ function buildLocalSessionCatalog(rounds, indexes, presets) {
     { id: 'outlaw', label: 'Outlaw' },
     { id: 'marshal', label: 'Marshal' }
   ];
-  const comps = [
-    { id: 'comp-recon-flash', label: 'Recon + Flash', counterAbilities: ['recon-bolt', 'flashpoint'] },
-    { id: 'comp-no-counter', label: 'No counter utility', counterAbilities: [] }
-  ];
+  const comps = LOCAL_REHEARSAL_COMPS.map(({ id, label, counterAbilities }) => ({
+    id,
+    label,
+    counterAbilities
+  }));
 
   // Build sensible local quickstart initialQuery (§7.1: Lotus example when VCT preset present)
   let initialQuery = null;
   const vctPreset = presets.find((p) => p.id === 'self-vct');
   if (vctPreset) {
-    const hasLotusVyse = (rounds ?? []).some(
+    const lotusVyseRounds = (rounds ?? []).filter(
       (r) =>
         String(r.map).toLowerCase() === 'lotus' &&
         (r.actors ?? []).some(
           (a) => a.team === vctPreset.teamId && a.side === 'defender' && String(a.agent).toLowerCase() === 'vyse'
         )
     );
-    if (hasLotusVyse) {
+    if (lotusVyseRounds.length > 0) {
+      const matchedLeagues = Array.from(
+        new Set(lotusVyseRounds.map((r) => String(r.league ?? '')).filter(Boolean))
+      ).sort();
       initialQuery = {
         team: vctPreset.teamId,
         opponents: [],
         map: 'lotus',
-        leagues: [vctPreset.league],
+        leagues: matchedLeagues.length > 0 ? matchedLeagues : (vctPreset.leagues ?? (vctPreset.league ? [vctPreset.league] : [])),
         players: [],
         agents: ['vyse'],
         comp: [],
@@ -224,7 +317,7 @@ function buildLocalSessionCatalog(rounds, indexes, presets) {
   }
 
   return {
-    catalog: { teams, maps, patches, abilities, weapons, comps },
+    catalog: { teams, maps, leagues, patches, abilities, weapons, comps },
     initialQuery
   };
 }
@@ -302,6 +395,7 @@ export function createLocalServer(opts = {}) {
   let cachedDraftActions = opts.preloadedDraftActions ?? null;
   let cachedExclusions = [];
   let cachedIndexes = null;
+  let cachedFootprints = opts.preloadedRounds ? computeLocalFootprints(opts.preloadedRounds) : {};
   let cachedCorpusDigest = opts.corpusDigest ?? null;
   let cachedScope = opts.scope ?? 'partial';
   let latestRevision = 0;
@@ -315,6 +409,9 @@ export function createLocalServer(opts = {}) {
     cachedDraftActions = null;
     cachedExclusions = [];
     cachedIndexes = null;
+    cachedFootprints = {};
+    cachedCorpusDigest = null;
+    cachedScope = 'partial';
     latestDigest = null;
     authorizedRoundKeys.clear();
   }
@@ -333,16 +430,36 @@ export function createLocalServer(opts = {}) {
     const draftActions = [];
     const exMap = new Map();
 
+    if (Array.isArray(manifest.quarantinedSeries) && manifest.quarantinedSeries.length > 0) {
+      cachedScope = 'partial';
+      exMap.set('quarantined_series', manifest.quarantinedSeries.length);
+    }
+
     for (const sid of Object.keys(manifest.entries).sort()) {
-      const shard = readCompactShard(cacheDir, manifest, sid);
-      if (!shard) continue;
+      let shard = null;
+      try {
+        shard = readCompactShard(cacheDir, manifest, sid);
+      } catch {
+        cachedScope = 'partial';
+        exMap.set('corrupt_shard_quarantined', (exMap.get('corrupt_shard_quarantined') ?? 0) + 1);
+        continue;
+      }
+      if (!shard) {
+        cachedScope = 'partial';
+        exMap.set('missing_shard_quarantined', (exMap.get('missing_shard_quarantined') ?? 0) + 1);
+        continue;
+      }
       for (const ex of shard.exclusions ?? []) {
         exMap.set(ex.reason, (exMap.get(ex.reason) ?? 0) + ex.n);
       }
+      const league = String(shard.eventName ?? '').trim() || 'Local';
       for (const sess of shard.sessions ?? []) {
         if (!sess.valid) continue;
         for (const da of sess.draftActions ?? []) draftActions.push(da);
         for (const g of sess.games ?? []) {
+          const gameSpatialDisabled = Boolean(
+            g.boundsGate?.spatialDisabled || (g.flags ?? []).includes('spatial_disabled_oob_gt_2pct')
+          );
           games.push({
             seriesId: shard.seriesId,
             gameId: g.gameId,
@@ -352,15 +469,13 @@ export function createLocalServer(opts = {}) {
             teams: g.teams ?? []
           });
           for (const r of g.rounds ?? []) {
-            const evLower = String(shard.eventName ?? '').toLowerCase();
-            const league = evLower.includes('game changers')
-              ? 'Game Changers NA 2026'
-              : evLower.includes('vct')
-                ? 'VCT Americas 2025'
-                : (shard.eventName || 'Local');
+            const spatialDisabled = Boolean(
+              gameSpatialDisabled || r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct')
+            );
             rounds.push({
               ...r,
               league,
+              spatialDisabled,
               scheduledStart: shard.scheduledStart
             });
           }
@@ -372,6 +487,7 @@ export function createLocalServer(opts = {}) {
     cachedGames = games;
     cachedDraftActions = draftActions;
     cachedExclusions = Array.from(exMap.entries()).map(([reason, n]) => ({ reason, n }));
+    cachedFootprints = computeLocalFootprints(rounds);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -459,8 +575,8 @@ export function createLocalServer(opts = {}) {
           try {
             const sq = resolveSquadPresets(cachedIndexes);
             presets = [
-              { id: 'self-vct', league: sq.vct.league, teamId: sq.vct.teamId, teamName: sq.vct.teamName },
-              { id: 'self-gc', league: sq.gc.league, teamId: sq.gc.teamId, teamName: sq.gc.teamName }
+              { id: 'self-vct', league: sq.vct.league, leagues: sq.vct.leagues, teamId: sq.vct.teamId, teamName: sq.vct.teamName },
+              { id: 'self-gc', league: sq.gc.league, leagues: sq.gc.leagues, teamId: sq.gc.teamId, teamName: sq.gc.teamName }
             ];
           } catch {
             presets = [];
@@ -481,7 +597,8 @@ export function createLocalServer(opts = {}) {
         expiresAt: lic.expiresAt,
         presets,
         catalog,
-        initialQuery
+        initialQuery,
+        footprints: cachedFootprints
       });
       return;
     }
@@ -506,6 +623,10 @@ export function createLocalServer(opts = {}) {
           return;
         }
         ensureLoaded();
+        const compEntry =
+          typeof body.rehearsalCompId === 'string' && body.rehearsalCompId
+            ? LOCAL_REHEARSAL_COMPS.find((c) => c.id === body.rehearsalCompId) ?? null
+            : null;
         const view = executeViewQuery({
           mode: 'local',
           corpus: cachedCorpusDigest ?? 'local',
@@ -516,20 +637,29 @@ export function createLocalServer(opts = {}) {
           games: cachedGames ?? [],
           draftActions: cachedDraftActions ?? [],
           exclusions: cachedExclusions,
-          selfScout: Boolean(body.selfScout)
+          selfScout: Boolean(body.selfScout),
+          rehearsalComp: compEntry ? compEntry.agents : null
         });
 
+        const spatialDisabledKeys = new Set(
+          (cachedRounds ?? [])
+            .filter((r) => Boolean(r.spatialDisabled || (r.flags ?? []).includes('spatial_disabled_oob_gt_2pct')))
+            .map((r) => r.key)
+        );
         latestRevision = revision;
         latestDigest = view.digest;
         authorizedRoundKeys = new Set();
+        const authorizeKey = (k) => {
+          if (k && !spatialDisabledKeys.has(k)) authorizedRoundKeys.add(k);
+        };
         for (const m of view.marks) {
-          for (const r of m.evidence) authorizedRoundKeys.add(r.round);
-          for (const r of m.exceptions) authorizedRoundKeys.add(r.round);
+          for (const r of m.evidence) authorizeKey(r.round);
+          for (const r of m.exceptions) authorizeKey(r.round);
         }
         for (const p of view.profiles) {
-          for (const c of p.contacts) authorizedRoundKeys.add(c.round);
+          for (const c of p.contacts) authorizeKey(c.round);
           for (const s of p.shifts) {
-            for (const r of s.refs) authorizedRoundKeys.add(r.round);
+            for (const r of s.refs) authorizeKey(r.round);
           }
         }
 
@@ -562,10 +692,19 @@ export function createLocalServer(opts = {}) {
         }
 
         ensureLoaded();
+        const cachedMatch = (cachedRounds ?? []).find((r) => r.key === roundKey);
+        if (cachedMatch && (cachedMatch.spatialDisabled || (cachedMatch.flags ?? []).includes('spatial_disabled_oob_gt_2pct'))) {
+          sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
+          return;
+        }
         if (opts.preloadedRounds) {
           const found = opts.preloadedRounds.find((r) => r.key === roundKey);
           if (!found) {
             sendJson(res, 404, makeErrorEnvelope('NO_DATA', latestRevision, false));
+            return;
+          }
+          if (found.spatialDisabled || (found.flags ?? []).includes('spatial_disabled_oob_gt_2pct')) {
+            sendJson(res, 403, makeErrorEnvelope('OUT_OF_SCOPE', latestRevision, false));
             return;
           }
           const { toCanonicalRound } = await import('./replay.mjs');

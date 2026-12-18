@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 
 import { buildPublic } from '../tools/build-public.mjs';
 import { encodeRoundKey } from '../contracts/canonical.mjs';
+import { compactSeriesPayload } from '../local/compact.mjs';
 import { createLocalServer } from '../local/serve.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -518,10 +519,49 @@ function buildSyntheticLoopbackRounds() {
 export async function runLoopbackMacroQa() {
   const t0 = Date.now();
   const { rounds, games } = buildSyntheticLoopbackRounds();
+  // Compact rounds through real compactSeriesPayload to prove post-compact loopback hold parity in Chrome (P0-2)
+  const compacted = compactSeriesPayload({
+    seriesId: 'syn-lb-1',
+    eventName: 'Synthetic Loopback',
+    scheduledStart: '2026-12-01T10:00:00Z',
+    exclusions: [],
+    sessions: [
+      {
+        session: 1,
+        closeReason: 'grid-ended-feed',
+        valid: true,
+        envelopes: 20,
+        events: 20,
+        fullFlags: 4,
+        timestampReversals: 0,
+        duplicateEnvelopes: 0,
+        sequenceGaps: 0,
+        anomalies: [],
+        draftActions: [],
+        flags: [],
+        games: [
+          {
+            ...games[0],
+            sequenceNumber: 1,
+            bounds: rounds[0].bounds,
+            sampling: { hz: 5, capMs: 500 },
+            boundsGate: { okTotal: 2, okOutOfBounds: 0, oobRate: 0, spatialDisabled: false },
+            flags: [],
+            rounds,
+          },
+        ],
+      },
+    ],
+  });
+  const compactedRounds = compacted.sessions[0].games[0].rounds.map((r) => ({ ...r, league: 'Synthetic Loopback' }));
+
+  let mockNow = Date.parse('2026-12-20T00:00:00Z');
   const localSrv = createLocalServer({
     host: '127.0.0.1',
     port: 0,
-    preloadedRounds: rounds,
+    env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
+    nowFn: () => mockNow,
+    preloadedRounds: compactedRounds,
     preloadedGames: games,
     corpusDigest: 'synthetic-loopback-e2e',
     scope: 'complete',
@@ -553,10 +593,29 @@ export async function runLoopbackMacroQa() {
     await page.keyEvent('keyUp', 'Space', ' ', 32);
     await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
 
+    // Watch round in post-compact loopback mode MUST preserve exact 1/1 forward hold ratio (P0-2)
+    await page.eval(() => document.getElementById('btn-watch-round')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('1/1'));
+    const holdCard = await page.eval(() => document.getElementById('inspector-card')?.textContent ?? '');
+    assert.match(holdCard, /1\/1/, 'Post-compact loopback Watch round must preserve exact 1/1 forward hold');
+
     assert.deepEqual(page.errors.console, [], `Loopback console errors: ${page.errors.console.join('; ')}`);
     assert.deepEqual(page.errors.page, [], `Loopback page errors: ${page.errors.page.join('; ')}`);
     assert.deepEqual(page.errors.http, [], `Loopback HTTP errors: ${page.errors.http.join('; ')}`);
     assert.deepEqual(page.errors.external, [], `Loopback external calls: ${page.errors.external.join('; ')}`);
+
+    // Live license expiry purge check in Chrome (P0-1): advance clock -> re-query -> 403 EXPIRED clears print brief & filters
+    mockNow = Date.parse('2027-02-01T00:00:00Z');
+    await page.eval(() => document.querySelector('[data-layer-btn="origin"]')?.click());
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('EXPIRED'));
+    const expState = await page.eval(() => ({
+      card: document.getElementById('inspector-card')?.textContent ?? '',
+      briefLen: document.getElementById('print-brief')?.textContent?.trim().length ?? -1,
+      teamOptions: document.getElementById('filter-team')?.options?.length ?? -1,
+    }));
+    assert.match(expState.card, /EXPIRED/);
+    assert.equal(expState.briefLen, 0, 'Print brief must be completely empty after EXPIRED');
+    assert.equal(expState.teamOptions, 0, 'Filter select options must be completely cleared after EXPIRED');
 
     console.log(JSON.stringify({
       tier: 'macro-loopback',
@@ -564,6 +623,8 @@ export async function runLoopbackMacroQa() {
       mode: info.qa.mode,
       durationMs: Date.now() - t0,
       nonceInjected: info.hasNonce,
+      postCompactHoldParity: '1/1',
+      expiryPurgeVerified: true,
     }, null, 2));
   }, { width: 1440, height: 900, customServer });
 }

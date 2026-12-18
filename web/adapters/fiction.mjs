@@ -46,7 +46,9 @@ export function normalizeQuery(raw = {}) {
     team: raw.team || 'northline',
     opponents: uniqSorted(raw.opponents),
     map: raw.map || 'quarry',
-    leagues: uniqSorted(raw.leagues?.length ? raw.leagues : [FICTION_TEAMS[raw.team || 'northline']?.league ?? 'circuit-alpha']),
+    leagues: raw.leagues === undefined
+      ? [FICTION_TEAMS[raw.team || 'northline']?.league ?? 'circuit-alpha']
+      : uniqSorted(raw.leagues),
     players: uniqSorted(raw.players),
     agents: uniqSorted(raw.agents),
     comp: Array.isArray(raw.comp) ? raw.comp.map((c) => uniqSorted(c)) : [],
@@ -280,6 +282,7 @@ function sanitizeWeaponProfile(raw) {
     shifts: raw.shifts,
     contacts: raw.contacts,
     neverContact: raw.neverContact,
+    creditBins: Array.isArray(raw.creditBins) ? raw.creditBins : [],
   };
 }
 
