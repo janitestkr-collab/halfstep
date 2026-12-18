@@ -1,0 +1,108 @@
+{
+  "v": 1,
+  "mode": "fiction",
+  "seed": 2627,
+  "buildSha256": "b6cc46c785a1e27eaf897a62d6989a0fdbe6aaf76cfff84a2c2b9a4bcd484786",
+  "files": [
+    {
+      "path": "access.mjs",
+      "bytes": 3406,
+      "sha256": "7242009ab65af747ab18965801126d9bec8162a8cc69ad48267e8fa349207e41"
+    },
+    {
+      "path": "adapters/fiction.mjs",
+      "bytes": 16571,
+      "sha256": "4b7d414e9693e1d7afa5c9932bb317635ec7a99738e36c0b40c6d412daa62667"
+    },
+    {
+      "path": "brief.mjs",
+      "bytes": 3642,
+      "sha256": "be29360a9ee195c3d82b5081e58ec9405768d4fa9cc9756689d024a3f9dc4b5c"
+    },
+    {
+      "path": "camera.mjs",
+      "bytes": 3101,
+      "sha256": "dc6a3fae8d4274d6cc3f2b7940e9d7b0f910bf2df012d7a30b69fb6982a49666"
+    },
+    {
+      "path": "canvas.mjs",
+      "bytes": 33670,
+      "sha256": "40f860b4e15dff7fd1a405f6efcadbd29bc5cba8cf199da2db41f403d46fbb1a"
+    },
+    {
+      "path": "compare.mjs",
+      "bytes": 2977,
+      "sha256": "41058df42f9e378ce739b6356b1eb56457e9107a313d4f5c5fba932e9011a9bf"
+    },
+    {
+      "path": "contracts/canonical.mjs",
+      "bytes": 13319,
+      "sha256": "2a385e30e80f6698b046b8b25f3873c68500253d66ed2598b2d54d4cf94a7c61"
+    },
+    {
+      "path": "contracts/validate.mjs",
+      "bytes": 31668,
+      "sha256": "6c36f02f6cf875d42db4bee1c881188a0889cbb824631dbb1918732baa9fa574"
+    },
+    {
+      "path": "controls.mjs",
+      "bytes": 44095,
+      "sha256": "c75b5aee01f832fc3e71dee31a99b9d129c518fb9b44eab15dc1723dfb4aeb87"
+    },
+    {
+      "path": "cursor.mjs",
+      "bytes": 9676,
+      "sha256": "85c43baedd50b1edb9e0f641e051efe08a7a541bf51b991d33cca02a64912d4a"
+    },
+    {
+      "path": "fiction/avenues.mjs",
+      "bytes": 10056,
+      "sha256": "88632c2fc8581ca2888832b112e4dbdbe48ebf82c84a81a3cd394a39cd7f225c"
+    },
+    {
+      "path": "fiction/create.mjs",
+      "bytes": 42258,
+      "sha256": "52e2b82b991e18ec296d104751ee63bc5e7d890458f0de605713e91060d546e5"
+    },
+    {
+      "path": "fiction/scenes.mjs",
+      "bytes": 7098,
+      "sha256": "e2a093472a0ea6450e946e4cf4a47cebbdec4d7d55ec42abb50e4de8afcc90ea"
+    },
+    {
+      "path": "footprint.mjs",
+      "bytes": 5612,
+      "sha256": "9cbe8fc89a78aa9fcedafae064f184003f22b8886d7d4096532a0e673852d19e"
+    },
+    {
+      "path": "index.html",
+      "bytes": 8110,
+      "sha256": "c4a7a6ad1859d9ba22ca8d57c5039dc33840c7c50f4e4b6553bafdb4bc9ef624"
+    },
+    {
+      "path": "main.mjs",
+      "bytes": 10217,
+      "sha256": "2a3edce73e7296306a000f1bfd5eb41fea9af22523556d79f5f98a837bc018c6"
+    },
+    {
+      "path": "mark.svg",
+      "bytes": 457,
+      "sha256": "a74675cc30f8a3ec610d7bfe36eb98935f94c7a388585ebc518f39a085a67294"
+    },
+    {
+      "path": "print.css",
+      "bytes": 1995,
+      "sha256": "56025d5885d619cfa0a702304f66c2f2f90694fa7d7a04843a820fe0462c20b3"
+    },
+    {
+      "path": "screen.css",
+      "bytes": 20624,
+      "sha256": "3b1c60cf8e7b0537cb3b4c938e44a46f83810863e360c95a05fc9057b2e19155"
+    },
+    {
+      "path": "state.mjs",
+      "bytes": 18240,
+      "sha256": "df6c1fe6cf715e9e3bb6b0e9e219efbcd4db79f09ae632016ea95cb4bf5ff949"
+    }
+  ]
+}
