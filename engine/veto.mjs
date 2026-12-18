@@ -4,7 +4,27 @@
 import { compareCodeUnits } from '../contracts/canonical.mjs';
 
 /**
+ * Validate per-map draft counts against map and total series support.
+ * @param {{ matchN: number, picks: number | null, bans: number | null, totalSeries?: number }} counts
+ * @returns {{ ok: boolean, errors: string[] }}
+ */
+export function validateVetoCounts({ matchN, picks, bans, totalSeries = matchN }) {
+  const errors = [];
+  const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+  if (!isCount(matchN)) errors.push('matchN: expected nonnegative integer');
+  if (picks !== null && !isCount(picks)) errors.push('picks: expected nonnegative integer or null');
+  if (bans !== null && !isCount(bans)) errors.push('bans: expected nonnegative integer or null');
+  if (!isCount(totalSeries)) errors.push('totalSeries: expected nonnegative integer');
+  if (errors.length === 0) {
+    if ((picks ?? 0) > matchN) errors.push('picks > matchN');
+    if ((picks ?? 0) + (bans ?? 0) > totalSeries) errors.push('picks + bans > totalSeries');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/**
  * Build deterministic `MapRow[]` for Bo3/Bo5 prep matching JSON v1 `MapRow` schema (§7.1, §8.2).
+ * Rejects picks exceeding map support and total draft counts exceeding series support.
  *
  * @param {{
  *   games: Array<{
@@ -16,17 +36,22 @@ import { compareCodeUnits } from '../contracts/canonical.mjs';
  *     teams: Array<{ id: string }>,
  *     rounds?: any[]
  *   }>,
- *   draftActions?: Array<{ type: 'pick' | 'ban', teamId: string, map: string }>,
+ *   draftActions?: Array<{ type: 'pick' | 'ban', teamId: string, map: string, seriesId?: string }>,
  *   teamId: string,
  *   allowedPool?: string[] | null,
  *   pinnedMaps?: string[],
  *   removedMaps?: string[],
  *   setupByMap?: Map<string, any>
  * }} params
+ * @throws {Error} With code CORRUPT and structured errors if draft counts are inconsistent.
  */
 export function buildVetoTable(params) {
   const { games, teamId } = params;
   const draftActions = params.draftActions ?? [];
+  const seriesIds = new Set();
+  for (const item of [...(games ?? []), ...draftActions]) {
+    if (item.seriesId != null) seriesIds.add(item.seriesId);
+  }
   const allowedPool =
     Array.isArray(params.allowedPool) && params.allowedPool.length > 0
       ? new Set(params.allowedPool.map((m) => String(m).toLowerCase()))
@@ -96,6 +121,14 @@ export function buildVetoTable(params) {
 
   const rows = [];
   for (const entry of mapStats.values()) {
+    const countCheck = validateVetoCounts({ matchN: entry.series.size, picks: entry.picks, bans: entry.bans, totalSeries: seriesIds.size });
+    if (!countCheck.ok) {
+      const err = new Error(`Invalid veto counts for ${entry.map}: ${countCheck.errors.join('; ')}`);
+      err.code = 'CORRUPT';
+      err.map = entry.map;
+      err.errors = countCheck.errors;
+      throw err;
+    }
     const customSetup = params.setupByMap?.get(entry.map) ?? null;
     const setup = customSetup ?? {
       unit: 'round',
