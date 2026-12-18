@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Halfstep tactical CAD workbench</title>
+  <meta name="description" content="Tactical CAD map and round-clock workbench for VALORANT coaching preparation, setup proof, and side-by-side exception comparison.">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/svg+xml" href="./mark.svg">
+  <link rel="stylesheet" href="./screen.css" media="screen">
+  <link rel="stylesheet" href="./print.css" media="print">
+</head>
+<body>
+  <a class="skip-link" href="#workbench">Skip to map surface</a>
+  <div id="aria-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="cmd-bar">
+    <div class="cmd-left">
+      <div class="brand-lockup">
+        <img src="./mark.svg" alt="" width="20" height="20">
+        <h1 class="brand-title">Halfstep</h1>
+      </div>
+
+      <nav class="layer-switch" aria-label="Analysis layer">
+        <button type="button" class="seg-btn is-active" data-layer-btn="origin" aria-pressed="true">Setup Origins</button>
+        <button type="button" class="seg-btn" data-layer-btn="hold" aria-pressed="false">Long-Gun Holds</button>
+        <button type="button" class="seg-btn" data-layer-btn="estimate" aria-pressed="false">Impact QA</button>
+      </nav>
+
+      <button type="button" id="btn-filters" class="cmd-btn" aria-expanded="false" aria-controls="filters-panel">Filters</button>
+      <button type="button" id="btn-undo" class="cmd-btn" disabled>Undo</button>
+      <button type="button" id="btn-reset" class="cmd-btn cmd-desktop-only">Reset</button>
+    </div>
+
+    <div class="cmd-center">
+      <div id="compare-banner" class="compare-pill" role="status" hidden>Compare active</div>
+    </div>
+
+    <div class="cmd-right">
+      <span id="provenance-pill" class="provenance-pill">Synthetic example</span>
+      <button type="button" id="btn-fit" class="cmd-btn cmd-desktop-only" aria-label="Reset map zoom to fit">Fit</button>
+      <button type="button" id="btn-inspect" class="cmd-btn" aria-expanded="false" aria-controls="inspect-drawer">Inspect</button>
+      <button type="button" id="btn-print" class="cmd-btn cmd-desktop-only">Print</button>
+    </div>
+  </header>
+
+  <div id="notice-banner" class="notice-bar" role="status" hidden></div>
+
+  <main id="workbench" class="stage" tabindex="-1">
+    <canvas id="cad-canvas" class="cad-canvas" role="img" aria-label="Tactical CAD map showing Quarry floor plan, setups, and round playback"></canvas>
+
+    <aside id="inspector-card" class="inspector-card" aria-label="Active selection summary">
+      <div class="stat-headline">
+        <strong class="stat-figure">14/20</strong>
+        <span class="stat-unit">rounds</span>
+      </div>
+      <h2 class="card-action">Clear West before entry</h2>
+      <p class="card-caption">Setup origins (4 matches)</p>
+      <button type="button" class="btn-primary">Watch round</button>
+    </aside>
+
+    <section id="filters-panel" class="popover-panel" aria-label="Cohort filters" hidden>
+      <div class="panel-header">
+        <h2 class="panel-title">Cohort filters</h2>
+        <button type="button" id="btn-filters-close" class="cmd-btn">Done</button>
+      </div>
+      <div class="filter-grid">
+        <label class="field">
+          <span>Squad</span>
+          <select id="filter-team"></select>
+        </label>
+        <label class="field">
+          <span>Map</span>
+          <select id="filter-map"></select>
+        </label>
+        <label class="field">
+          <span>Opponent</span>
+          <select id="filter-opponent"></select>
+        </label>
+        <label class="field">
+          <span>Patch</span>
+          <select id="filter-patch"></select>
+        </label>
+        <label class="field">
+          <span>Side</span>
+          <select id="filter-side"></select>
+        </label>
+        <label class="field">
+          <span>Player</span>
+          <select id="filter-player"></select>
+        </label>
+        <label class="field">
+          <span>Agent</span>
+          <select id="filter-agent"></select>
+        </label>
+        <label class="field">
+          <span>Weapon</span>
+          <select id="filter-weapon"></select>
+        </label>
+        <label class="field">
+          <span>Weapon scope</span>
+          <select id="filter-weapon-scope">
+            <option value="barrier">Barrier</option>
+            <option value="ever">Any possession</option>
+            <option value="contact">First contact</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Ability</span>
+          <select id="filter-ability"></select>
+        </label>
+      </div>
+      <div class="filter-checks">
+        <label class="check-field">
+          <input type="checkbox" id="filter-same-player">
+          <span>Same player for weapon and ability</span>
+        </label>
+        <label class="check-field">
+          <input type="checkbox" id="filter-observed-only">
+          <span>Observed samples only (no interpolation)</span>
+        </label>
+      </div>
+      <div class="panel-footer">
+        <button type="button" id="btn-filters-reset" class="btn-secondary">Reset all filters</button>
+      </div>
+    </section>
+
+    <aside id="inspect-drawer" class="inspect-drawer" aria-label="Evidence and coaching tools" hidden>
+      <div class="panel-header">
+        <h2 class="panel-title">Inspect</h2>
+        <button type="button" id="btn-inspect-close" class="cmd-btn">Close</button>
+      </div>
+      <div class="drawer-tabs" role="tablist" aria-label="Inspect sections">
+        <button type="button" role="tab" class="tab-btn is-active" data-inspect-tab="evidence" aria-selected="true">Evidence</button>
+        <button type="button" role="tab" class="tab-btn" data-inspect-tab="economy" aria-selected="false">Economy</button>
+        <button type="button" role="tab" class="tab-btn" data-inspect-tab="rehearsal" aria-selected="false">Rehearsal</button>
+        <button type="button" role="tab" class="tab-btn" data-inspect-tab="veto" aria-selected="false">Veto</button>
+      </div>
+      <div id="inspect-body" class="drawer-body"></div>
+    </aside>
+  </main>
+
+  <footer class="time-rail" aria-label="Round timeline playback">
+    <div class="rail-controls">
+      <button type="button" id="btn-play" class="rail-btn" aria-pressed="false">Play</button>
+      <button type="button" id="btn-prev-event" class="rail-btn" aria-label="Previous event">Prev</button>
+      <button type="button" id="btn-next-event" class="rail-btn" aria-label="Next event">Next</button>
+      <div class="speed-group" role="group" aria-label="Playback speed">
+        <button type="button" class="speed-btn" data-speed-btn="0.25" aria-pressed="false">0.25x</button>
+        <button type="button" class="speed-btn is-active" data-speed-btn="1" aria-pressed="true">1x</button>
+        <button type="button" class="speed-btn" data-speed-btn="2" aria-pressed="false">2x</button>
+      </div>
+      <button type="button" id="btn-skip-gaps" class="rail-btn rail-desktop-only" aria-pressed="false">Skip gaps</button>
+    </div>
+
+    <div class="rail-scrubber-wrap">
+      <div class="rail-meta">
+        <span id="round-readout" class="rail-round">Round 1 (11.04)</span>
+        <span class="rail-barrier-label">0:00 Barrier</span>
+        <span id="time-readout" class="rail-time">0:00</span>
+      </div>
+      <div class="scrubber-track">
+        <div id="scrubber-visual" class="scrubber-visual" aria-hidden="true"></div>
+        <input type="range" id="time-scrubber" class="scrubber-input" min="-15000" max="48000" step="100" value="-3500" aria-label="Round elapsed time in milliseconds">
+      </div>
+    </div>
+  </footer>
+
+  <section id="print-brief" class="print-brief" aria-label="One-page coaching print brief"></section>
+
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>
