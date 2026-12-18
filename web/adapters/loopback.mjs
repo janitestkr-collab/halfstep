@@ -35,7 +35,9 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
         ? data
         : { v: 1, code: res.status === 409 ? 'STALE' : res.status === 403 ? 'EXPIRED' : 'INCOMPLETE', revision: payload.revision ?? 0, retryable: res.status >= 500 };
       if (envelope.code === 'EXPIRED') {
+        adapter.expired = true;
         adapter.clearVolatileData();
+        adapter.onExpired?.(envelope);
       }
       const err = new Error(`Local API error (${envelope.code})`);
       err.envelope = envelope;
@@ -45,12 +47,23 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
   }
 
   function assertNotExpiredLocally(revision = 0) {
+    if (adapter.expired) {
+      adapter.clearVolatileData();
+      const envelope = { v: 1, code: 'EXPIRED', revision, retryable: false };
+      adapter.onExpired?.(envelope);
+      const err = new Error('Local API error (EXPIRED)');
+      err.envelope = envelope;
+      throw err;
+    }
     if (adapter.expiresAt) {
       const expMs = Date.parse(adapter.expiresAt);
       if (!Number.isFinite(expMs) || Date.now() >= expMs) {
+        adapter.expired = true;
         adapter.clearVolatileData();
+        const envelope = { v: 1, code: 'EXPIRED', revision, retryable: false };
+        adapter.onExpired?.(envelope);
         const err = new Error('Local API error (EXPIRED)');
-        err.envelope = { v: 1, code: 'EXPIRED', revision, retryable: false };
+        err.envelope = envelope;
         throw err;
       }
     }
@@ -62,6 +75,8 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
     corpusDigest: 'local-pending',
     scope: 'partial',
     expiresAt: null,
+    expired: false,
+    onExpired: null,
     presets: [],
     catalog: null,
     initialQuery: null,
@@ -69,6 +84,7 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
 
     clearVolatileData() {
       adapter.scope = 'partial';
+      adapter.corpusDigest = null;
       adapter.expiresAt = null;
       adapter.presets = [];
       adapter.catalog = null;
@@ -89,12 +105,15 @@ export function createLoopbackAdapter({ nonce = '', baseUrl = '' } = {}) {
           ? data
           : { v: 1, code: res.status === 403 ? 'EXPIRED' : 'INCOMPLETE', revision: 0, retryable: false };
         if (envelope.code === 'EXPIRED') {
+          adapter.expired = true;
           adapter.clearVolatileData();
+          adapter.onExpired?.(envelope);
         }
         const err = new Error(`Local session init failed (${envelope.code})`);
         err.envelope = envelope;
         throw err;
       }
+      adapter.expired = false;
       if (!resolvedNonce && typeof data.nonce === 'string') {
         resolvedNonce = data.nonce;
       }

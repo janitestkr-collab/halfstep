@@ -213,7 +213,9 @@ export function loadIndexes(dataDir) {
       games: [],
       validGames: [],
       invalidGames: [],
-      teamIds: new Set()
+      teamIds: new Set(),
+      rosters: [],
+      teamsMeta: []
     };
     seriesById.set(entry.seriesId, entry);
     seriesList.push(entry);
@@ -272,7 +274,7 @@ export function loadIndexes(dataDir) {
       list = [];
       rostersByGameSession.set(key, list);
     }
-    list.push({
+    const rosterEntry = {
       title: 'val',
       seriesId: r.series_id,
       session,
@@ -286,7 +288,19 @@ export function loadIndexes(dataDir) {
       characterId: r.character_id,
       characterName: r.character_name,
       participationStatus: r.participation_status
-    });
+    };
+    list.push(rosterEntry);
+    const sMeta = seriesById.get(r.series_id);
+    if (sMeta) {
+      sMeta.rosters.push(rosterEntry);
+    }
+  }
+
+  for (const s of seriesList) {
+    s.teamsMeta = Array.from(s.teamIds)
+      .sort()
+      .map((tid) => valTeams.get(tid))
+      .filter(Boolean);
   }
 
   // Metadata summary counts (computed dynamically, never hardcoded)

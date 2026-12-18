@@ -24,17 +24,64 @@ const ALLOWED_PURPOSES = new Set([
 const TRUE_TOKENS = new Set(['true', '1', 'yes']);
 const FALSE_TOKENS = new Set(['false', '0', 'no']);
 
+const ISO_EXPIRY_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:([Zz])|([+-])(\d{2}):(\d{2})))?$/;
+
 function parseExplicitExpiryMs(raw) {
   if (typeof raw !== 'string') return { ok: false, reason: 'expiry_unknown', ms: null };
   const trimmed = raw.trim();
   if (!trimmed || trimmed.toLowerCase() === 'unknown') {
     return { ok: false, reason: 'expiry_unknown', ms: null };
   }
-  const ms = Date.parse(trimmed);
-  if (!Number.isFinite(ms)) {
+  const m = ISO_EXPIRY_RE.exec(trimmed);
+  if (!m) {
     return { ok: false, reason: 'expiry_unparseable', ms: null };
   }
-  return { ok: true, reason: null, ms };
+
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hasTime = m[4] !== undefined;
+  const hour = hasTime ? Number(m[4]) : 0;
+  const minute = hasTime ? Number(m[5]) : 0;
+  const second = m[6] !== undefined ? Number(m[6]) : 0;
+  const fracMs = m[7] !== undefined ? Number(m[7].padEnd(3, '0')) : 0;
+  const tzSign = m[9] ?? null;
+  const tzHour = m[10] !== undefined ? Number(m[10]) : 0;
+  const tzMin = m[11] !== undefined ? Number(m[11]) : 0;
+
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour < 0 || hour > 23 ||
+    minute < 0 || minute > 59 ||
+    second < 0 || second > 59 ||
+    tzHour < 0 || tzHour > 23 ||
+    tzMin < 0 || tzMin > 59
+  ) {
+    return { ok: false, reason: 'expiry_invalid_calendar_date', ms: null };
+  }
+
+  // Round-trip UTC calendar components to reject impossible dates like 2027-02-30 or 2027-02-29
+  const calCheck = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+  if (
+    calCheck.getUTCFullYear() !== year ||
+    calCheck.getUTCMonth() !== month - 1 ||
+    calCheck.getUTCDate() !== day
+  ) {
+    return { ok: false, reason: 'expiry_invalid_calendar_date', ms: null };
+  }
+
+  let utcMs = Date.UTC(year, month - 1, day, hour, minute, second, fracMs);
+  if (tzSign) {
+    const tzOffsetMin = tzHour * 60 + tzMin;
+    utcMs += (tzSign === '+' ? -1 : 1) * tzOffsetMin * 60_000;
+  }
+
+  if (!Number.isFinite(utcMs)) {
+    return { ok: false, reason: 'expiry_unparseable', ms: null };
+  }
+  return { ok: true, reason: null, ms: utcMs };
 }
 
 /**

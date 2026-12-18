@@ -226,14 +226,21 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
       manifest,
       errors,
       cdp,
-      async goto(url = `${srv.url}/`) {
+      async goto(url = `${srv.url}/`, { allowExpired = false } = {}) {
         const loaded = new Promise((resolve) => {
           const handler = () => resolve();
           cdp.on('Page.loadEventFired', handler);
         });
         await cdp.send('Page.navigate', { url });
         await loaded;
-        await helper.waitFor(() => Boolean(window.__HALFSTEP_QA__?.getState?.()?.digest));
+        if (allowExpired) {
+          await helper.waitFor(() => {
+            const st = window.__HALFSTEP_QA__?.getState?.();
+            return Boolean(st && (st.digest || st.expired));
+          });
+        } else {
+          await helper.waitFor(() => Boolean(window.__HALFSTEP_QA__?.getState?.()?.digest));
+        }
         await helper.sleep(120);
       },
       async eval(fnOrExpr) {
@@ -604,29 +611,99 @@ export async function runLoopbackMacroQa() {
     assert.deepEqual(page.errors.http, [], `Loopback HTTP errors: ${page.errors.http.join('; ')}`);
     assert.deepEqual(page.errors.external, [], `Loopback external calls: ${page.errors.external.join('; ')}`);
 
-    // Live license expiry purge check in Chrome (P0-1): advance clock -> re-query -> 403 EXPIRED clears print brief & filters
+    // Live license expiry purge check in Chrome (P0-1): advance clock -> re-query -> 403 EXPIRED clears print brief, filters, cursor, aria-live & locks Play
     mockNow = Date.parse('2027-02-01T00:00:00Z');
     await page.eval(() => document.querySelector('[data-layer-btn="origin"]')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('EXPIRED'));
+    // Attempt to click Play and press 'k' after expiry -> cursor must stay stopped & locked
+    await page.eval(() => document.getElementById('btn-play')?.click());
+    await page.keyEvent('keyDown', 'KeyK', 'k', 75);
+    await page.keyEvent('keyUp', 'KeyK', 'k', 75);
+    await page.sleep(250);
     const expState = await page.eval(() => ({
+      qa: window.__HALFSTEP_QA__?.getState?.() ?? null,
       card: document.getElementById('inspector-card')?.textContent ?? '',
       briefLen: document.getElementById('print-brief')?.textContent?.trim().length ?? -1,
       teamOptions: document.getElementById('filter-team')?.options?.length ?? -1,
+      playBtnText: document.getElementById('btn-play')?.textContent ?? '',
+      playBtnDisabled: Boolean(document.getElementById('btn-play')?.disabled),
+      roundReadout: document.getElementById('round-readout')?.textContent ?? '',
+      ariaLiveLen: document.getElementById('aria-live')?.textContent?.trim().length ?? -1,
     }));
     assert.match(expState.card, /EXPIRED/);
     assert.equal(expState.briefLen, 0, 'Print brief must be completely empty after EXPIRED');
     assert.equal(expState.teamOptions, 0, 'Filter select options must be completely cleared after EXPIRED');
+    assert.equal(expState.qa?.digest, null, 'Digest must be null after EXPIRED');
+    assert.equal(expState.qa?.team, '', 'query.team must be purged after EXPIRED');
+    assert.equal(expState.qa?.vetoPoolLength, 0, 'vetoPool must be purged after EXPIRED');
+    assert.equal(expState.qa?.startMs, 0, 'Timeline startMs must be reset to 0 after EXPIRED');
+    assert.equal(expState.qa?.endMs, 0, 'Timeline endMs must be reset to 0 after EXPIRED');
+    assert.equal(expState.qa?.currentMs, 0, 'Timeline currentMs must remain 0 after EXPIRED');
+    assert.equal(expState.qa?.playing, false, 'Cursor must remain stopped after clicking Play on EXPIRED');
+    assert.equal(expState.playBtnText, 'Play');
+    assert.equal(expState.playBtnDisabled, true, 'Play button must be disabled after EXPIRED');
+    assert.equal(expState.roundReadout, 'No round');
+    assert.equal(expState.ariaLiveLen, 0, 'aria-live must be cleared after EXPIRED');
+  }, { width: 1440, height: 900, customServer });
+
+  // Exact R2 P0-1 compare-replay 403 EXPIRED check in live Chrome: 2nd /v1/replay returns 403 EXPIRED
+  let replayHits = 0;
+  const compareExpSrv = createLocalServer({
+    host: '127.0.0.1',
+    port: 0,
+    env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
+    nowFn: () => (replayHits >= 2 ? Date.parse('2027-01-31T00:00:00Z') : Date.parse('2026-12-20T00:00:00Z')),
+    preloadedRounds: compactedRounds,
+    preloadedGames: games,
+    corpusDigest: 'synthetic-loopback-compare-403',
+    scope: 'complete',
+  });
+  const cmpInfo = await compareExpSrv.listen();
+  compareExpSrv.server.prependListener('request', (req) => {
+    if (req.url === '/v1/replay') ++replayHits;
+  });
+  const compareCustomServer = {
+    url: `http://127.0.0.1:${cmpInfo.port}`,
+    close: () => compareExpSrv.close(),
+  };
+
+  await withChromePage(async (page) => {
+    await page.goto(`${compareCustomServer.url}/`, { allowExpired: true });
+    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('EXPIRED'));
+    await page.eval(() => document.getElementById('btn-play')?.click());
+    await page.sleep(200);
+    const cmpExp = await page.eval(() => ({
+      qa: window.__HALFSTEP_QA__?.getState?.() ?? null,
+      card: document.getElementById('inspector-card')?.textContent ?? '',
+      briefLen: document.getElementById('print-brief')?.textContent?.trim().length ?? -1,
+      teamOptions: document.getElementById('filter-team')?.options?.length ?? -1,
+      playBtnDisabled: Boolean(document.getElementById('btn-play')?.disabled),
+      roundReadout: document.getElementById('round-readout')?.textContent ?? '',
+      ariaLiveLen: document.getElementById('aria-live')?.textContent?.trim().length ?? -1,
+    }));
+    assert.match(cmpExp.card, /EXPIRED/);
+    assert.equal(cmpExp.qa?.expired, true);
+    assert.equal(cmpExp.qa?.digest, null);
+    assert.equal(cmpExp.qa?.playing, false);
+    assert.equal(cmpExp.qa?.startMs, 0);
+    assert.equal(cmpExp.qa?.endMs, 0);
+    assert.equal(cmpExp.briefLen, 0, 'Compare 403 EXPIRED must clear print brief to 0 chars');
+    assert.equal(cmpExp.teamOptions, 0, 'Compare 403 EXPIRED must clear filter options');
+    assert.equal(cmpExp.playBtnDisabled, true);
+    assert.equal(cmpExp.roundReadout, 'No round');
+    assert.equal(cmpExp.ariaLiveLen, 0);
 
     console.log(JSON.stringify({
       tier: 'macro-loopback',
       status: 'PASS',
-      mode: info.qa.mode,
+      mode: 'local',
       durationMs: Date.now() - t0,
-      nonceInjected: info.hasNonce,
+      nonceInjected: true,
       postCompactHoldParity: '1/1',
       expiryPurgeVerified: true,
+      compare403PurgeVerified: true,
     }, null, 2));
-  }, { width: 1440, height: 900, customServer });
+  }, { width: 1440, height: 900, customServer: compareCustomServer });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

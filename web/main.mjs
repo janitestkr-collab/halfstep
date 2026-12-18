@@ -4,7 +4,7 @@
  */
 
 import { createFictionAdapter } from './adapters/fiction.mjs';
-import { createWorkbenchState } from './state.mjs';
+import { createExpiryMonitor, createWorkbenchState } from './state.mjs';
 import { createCamera } from './camera.mjs';
 import { createCadCanvas } from './canvas.mjs';
 import { createPlaybackCursor } from './cursor.mjs';
@@ -68,6 +68,7 @@ async function boot() {
 
   const compare = createCompareController({
     onChange({ active, latched }) {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       store.setLocalUi({ compareActive: active, compareLatched: latched }, 'compare');
       access.announce(active ? 'Compare overlay active.' : 'Compare overlay released.');
     },
@@ -76,14 +77,17 @@ async function boot() {
   const access = createAccessController({
     liveEl,
     onStepTime(delta) {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       cursor.pause();
       cursor.nudge(delta);
     },
     onStepEvent(dir) {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       cursor.pause();
       cursor.stepEvent(dir);
     },
     onTogglePlay() {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       cursor.togglePlay();
     },
     onEscape() {
@@ -152,11 +156,12 @@ async function boot() {
     if (canvasEl.hasPointerCapture(e.pointerId)) {
       canvasEl.releasePointerCapture(e.pointerId);
     }
-    if (!moved) {
+    if (!moved && !store.state.expired && store.state.error?.code !== 'EXPIRED') {
       const rect = canvasEl.getBoundingClientRect();
       const hit = canvasApi.hitTest(e.clientX - rect.left, e.clientY - rect.top);
       if (hit) {
         await store.selectMark(hit.key);
+        if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
         const targetRef = hit.mark.evidence?.[0];
         if (targetRef) {
           cursor.seek(hit.mark.kind === 'forward' ? 12400 : Math.max(-15000, targetRef.ms));
@@ -185,9 +190,24 @@ async function boot() {
   const ro = new ResizeObserver(handleResize);
   ro.observe(stageEl);
 
+  let expiryMonitor = null;
+  if (!initExpiredEnvelope && adapter.mode === 'local' && adapter.expiresAt) {
+    expiryMonitor = createExpiryMonitor({
+      expiresAt: adapter.expiresAt,
+      onExpire: () => {
+        store.expireSession({ v: 1, code: 'EXPIRED', revision: store.state.revision, retryable: false });
+      },
+      setTimeoutFn: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeoutFn: (id) => window.clearTimeout(id),
+    });
+    expiryMonitor.attach(window, document);
+  }
+
   store.subscribe((state, reason) => {
-    if (reason === 'expired' || state.error?.code === 'EXPIRED') {
-      cursor.pause();
+    if (reason === 'expired' || state.expired || state.error?.code === 'EXPIRED') {
+      expiryMonitor?.stop();
+      cursor.reset({ lock: true });
+      access.clear();
       if (compare.isActive()) compare.clear();
       canvasApi.invalidateBase();
     } else if (reason === 'boot' || reason === 'query' || reason === 'mark' || reason === 'round' || reason === 'undo' || reason === 'reset' || reason === 'clear-filter') {
@@ -213,42 +233,36 @@ async function boot() {
 
   if (initExpiredEnvelope) {
     store.expireSession(initExpiredEnvelope);
-  } else if (adapter.mode === 'fiction' && window.location.hash.length > 1) {
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const patch = {};
-    if (params.get('layer') && ['origin', 'hold', 'estimate'].includes(params.get('layer'))) {
-      patch.layer = params.get('layer');
-      if (patch.layer === 'hold') {
-        patch.phase = null;
-        patch.weapons = ['long-rifle'];
-      }
-    }
-    if (params.get('map') && ['quarry', 'foundry', 'canal'].includes(params.get('map'))) {
-      patch.map = params.get('map');
-    }
-    if (params.get('team') && ['northline', 'northline_b'].includes(params.get('team'))) {
-      patch.team = params.get('team');
-    }
-    if (params.get('self') === '1') {
-      store.state.selfScout = true;
-    }
-    if (Object.keys(patch).length > 0) {
-      await store.updateQuery(patch, { recordUndo: false });
-    } else {
-      await store.refresh('boot');
-    }
   } else {
-    await store.refresh('boot');
-  }
-
-  if (adapter.mode === 'local' && adapter.expiresAt) {
-    const remainingMs = Date.parse(adapter.expiresAt) - Date.now();
-    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
-      store.expireSession({ v: 1, code: 'EXPIRED', revision: store.state.revision, retryable: false });
-    } else if (remainingMs < 2147483647) {
-      window.setTimeout(() => {
-        store.expireSession({ v: 1, code: 'EXPIRED', revision: store.state.revision, retryable: false });
-      }, remainingMs);
+    expiryMonitor?.check();
+    if (!store.state.expired) {
+      if (adapter.mode === 'fiction' && window.location.hash.length > 1) {
+        const params = new URLSearchParams(window.location.hash.slice(1));
+        const patch = {};
+        if (params.get('layer') && ['origin', 'hold', 'estimate'].includes(params.get('layer'))) {
+          patch.layer = params.get('layer');
+          if (patch.layer === 'hold') {
+            patch.phase = null;
+            patch.weapons = ['long-rifle'];
+          }
+        }
+        if (params.get('map') && ['quarry', 'foundry', 'canal'].includes(params.get('map'))) {
+          patch.map = params.get('map');
+        }
+        if (params.get('team') && ['northline', 'northline_b'].includes(params.get('team'))) {
+          patch.team = params.get('team');
+        }
+        if (params.get('self') === '1') {
+          store.state.selfScout = true;
+        }
+        if (Object.keys(patch).length > 0) {
+          await store.updateQuery(patch, { recordUndo: false });
+        } else {
+          await store.refresh('boot');
+        }
+      } else {
+        await store.refresh('boot');
+      }
     }
   }
 
@@ -256,15 +270,24 @@ async function boot() {
 
   // Expose read-only QA telemetry hook (zero mutation of private state)
   window.__HALFSTEP_QA__ = {
-    getState: () => ({
-      mode: store.state.mode,
-      revision: store.state.revision,
-      digest: store.state.view?.digest ?? null,
-      layer: store.state.query.layer,
-      compareActive: store.state.compareActive,
-      currentMs: cursor.getState().currentMs,
-      lastRenderMs,
-    }),
+    getState: () => {
+      const cs = cursor.getState();
+      return {
+        mode: store.state.mode,
+        expired: Boolean(store.state.expired || store.state.error?.code === 'EXPIRED'),
+        revision: store.state.revision,
+        digest: store.state.view?.digest ?? null,
+        layer: store.state.query.layer,
+        team: store.state.query.team,
+        vetoPoolLength: store.state.vetoPool.length,
+        compareActive: store.state.compareActive,
+        currentMs: cs.currentMs,
+        startMs: cs.startMs,
+        endMs: cs.endMs,
+        playing: cs.playing,
+        lastRenderMs,
+      };
+    },
     seek: (ms) => cursor.seek(ms),
     getCamera: () => camera.getState(),
   };

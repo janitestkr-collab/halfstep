@@ -87,33 +87,38 @@ function angleDiffDeg(radA, radB) {
 }
 
 /**
- * Extract collapsed per-ms in-bounds observations for one opening holder, truncated at
- * death, explicit drop, or round end (§5.2).
- * Includes the barrier position at t = 0 plus all 10-player snapshots while opening holder owns weapon.
+ * Extract collapsed per-ms in-bounds observations for ONE contiguous half-open
+ * ownership span `[span.startMs, truncEnd)` (§5.2).
+ * Includes the barrier position at t = 0 ONLY when `0 >= spanStart && 0 < truncEnd`.
+ * Strictly filters all snapshot/compact samples to `ms >= spanStart && ms < truncEnd`.
  *
  * @param {any} round
  * @param {string} playerId
- * @param {{ startMs: number, endMs: number }} openingInterval
+ * @param {{ startMs: number, endMs: number }} span
  * @param {{ usePauseAdjusted?: boolean, prePlantOnly?: boolean }} [opts]
  */
-function collectHolderSamples(round, playerId, openingInterval, opts = {}) {
+function collectHolderSamples(round, playerId, span, opts = {}) {
   const bounds = round.bounds;
   const pauses = opts.usePauseAdjusted ? round.livePauseIntervals ?? [] : [];
   const plantCutoff = opts.prePlantOnly && round.plantMs != null ? round.plantMs : Infinity;
-  const truncEnd = Math.min(openingInterval.endMs, plantCutoff);
+  const spanStart = Math.max(0, span.startMs ?? 0);
+  const truncEnd = Math.min(span.endMs, plantCutoff);
+  if (truncEnd <= spanStart) return [];
 
   // Collapse same-ms duplicates to LAST by sequence/ordinal (§5.2)
   const byMs = new Map();
 
-  const barrierActor = (round.actors ?? []).find((a) => a.id === playerId);
-  if (barrierActor?.barrierPos && isInBoundsCm(barrierActor.barrierPos, bounds)) {
-    byMs.set(0, { tMs: 0, ordinal: 0, x: barrierActor.barrierPos.x, y: barrierActor.barrierPos.y });
+  if (spanStart === 0 && 0 < truncEnd) {
+    const barrierActor = (round.actors ?? []).find((a) => a.id === playerId);
+    if (barrierActor?.barrierPos && isInBoundsCm(barrierActor.barrierPos, bounds)) {
+      byMs.set(0, { tMs: 0, ordinal: 0, x: barrierActor.barrierPos.x, y: barrierActor.barrierPos.y });
+    }
   }
 
   if (Array.isArray(round.snapshots) && round.snapshots.length > 0) {
     for (const snap of round.snapshots) {
       if (!Array.isArray(snap.players) || snap.players.length !== 10) continue;
-      if (snap.tMs < 0 || snap.tMs > truncEnd) continue;
+      if (snap.tMs < spanStart || snap.tMs >= truncEnd) continue;
       const p = snap.players.find((pl) => pl.id === playerId);
       if (!p || p.alive === false || p.x === null || p.y === null) continue;
       const pt = { x: p.x, y: p.y };
@@ -126,7 +131,7 @@ function collectHolderSamples(round, playerId, openingInterval, opts = {}) {
     }
   } else if (round.holderSamples && Array.isArray(round.holderSamples[playerId])) {
     for (const sample of round.holderSamples[playerId]) {
-      if (sample.tMs < 0 || sample.tMs > truncEnd) continue;
+      if (sample.tMs < spanStart || sample.tMs >= truncEnd) continue;
       const pt = { x: sample.x, y: sample.y };
       if (!isInBoundsCm(pt, bounds)) continue;
       const tAdj = adjustElapsedForPauses(sample.tMs, pauses);
@@ -157,7 +162,7 @@ function collectHolderSamples(round, playerId, openingInterval, opts = {}) {
  * }} params
  */
 export function classifyHolderBin(params) {
-  const { samples, centroids, lo, hi } = params;
+  const { samples, sampleGroups, centroids, lo, hi } = params;
   const thresh = params.depthThresholdM ?? DEFAULT_DEPTH_THRESHOLD_M;
   if (!centroids) {
     return {
@@ -172,8 +177,15 @@ export function classifyHolderBin(params) {
     };
   }
 
-  const inBin = samples.filter((s) => s.tMs >= lo && s.tMs < hi);
-  if (inBin.length < 2) {
+  const groups = Array.isArray(sampleGroups)
+    ? sampleGroups
+    : Array.isArray(samples)
+      ? [samples]
+      : [];
+  const inBinGroups = groups
+    .map((group) => group.filter((s) => s.tMs >= lo && s.tMs < hi))
+    .filter((inBin) => inBin.length >= 2);
+  if (inBinGroups.length === 0) {
     return {
       label: 'unknown',
       pixel: false,
@@ -216,48 +228,51 @@ export function classifyHolderBin(params) {
   let firstForwardMs = lo;
   let firstForwardOrdinal = 0;
 
-  for (let i = 0; i < inBin.length; i++) {
-    const a = inBin[i];
-    for (let j = i + 1; j < inBin.length; j++) {
-      const b = inBin[j];
-      const dt = b.tMs - a.tMs;
-      if (dt < PAIR_MIN_DT_MS) continue;
-      if (dt > PAIR_MAX_DT_MS) break;
-      const dispCm = Math.hypot(b.x - a.x, b.y - a.y);
-      if (dispCm > PAIR_MAX_DISP_CM) continue;
+  // Pair strictly within each contiguous ownership span (never pair across disjoint re-acquisitions)
+  for (const inBin of inBinGroups) {
+    for (let i = 0; i < inBin.length; i++) {
+      const a = inBin[i];
+      for (let j = i + 1; j < inBin.length; j++) {
+        const b = inBin[j];
+        const dt = b.tMs - a.tMs;
+        if (dt < PAIR_MIN_DT_MS) continue;
+        if (dt > PAIR_MAX_DT_MS) break;
+        const dispCm = Math.hypot(b.x - a.x, b.y - a.y);
+        if (dispCm > PAIR_MAX_DISP_CM) continue;
 
-      const locMatch = inLocation(a) && inLocation(b);
-      if (hasLocationFilter && !locMatch) continue;
+        const locMatch = inLocation(a) && inLocation(b);
+        if (hasLocationFilter && !locMatch) continue;
 
-      const fA = formationDepthM(a, centroids.D, centroids.A);
-      const fB = formationDepthM(b, centroids.D, centroids.A);
-      const F = (fA + fB) / 2;
-      const midPt = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const fA = formationDepthM(a, centroids.D, centroids.A);
+        const fB = formationDepthM(b, centroids.D, centroids.A);
+        const F = (fA + fB) / 2;
+        const midPt = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 
-      pairCount++;
-      if (!firstPairPos) {
-        firstPairPos = midPt;
-        firstPairMs = a.tMs;
-        firstPairOrdinal = a.ordinal ?? 0;
-      }
-      if (F >= thresh) {
-        anyForward = true;
-        if (!firstForwardPos) {
-          firstForwardPos = midPt;
-          firstForwardMs = a.tMs;
-          firstForwardOrdinal = a.ordinal ?? 0;
+        pairCount++;
+        if (!firstPairPos) {
+          firstPairPos = midPt;
+          firstPairMs = a.tMs;
+          firstPairOrdinal = a.ordinal ?? 0;
         }
-      }
-      if (F > -thresh) allDeep = false;
+        if (F >= thresh) {
+          anyForward = true;
+          if (!firstForwardPos) {
+            firstForwardPos = midPt;
+            firstForwardMs = a.tMs;
+            firstForwardOrdinal = a.ordinal ?? 0;
+          }
+        }
+        if (F > -thresh) allDeep = false;
 
-      if (F <= -thresh && dt >= 1000 && dispCm <= 50) {
-        hasDeep1sWithinHalfM = true;
-        deepHoldPoints.push(midPt);
-      }
+        if (F <= -thresh && dt >= 1000 && dispCm <= 50) {
+          hasDeep1sWithinHalfM = true;
+          deepHoldPoints.push(midPt);
+        }
 
-      if (locMatch) {
-        observedAtLoc = true;
-        if (F >= thresh) forwardAtLoc = true;
+        if (locMatch) {
+          observedAtLoc = true;
+          if (F >= thresh) forwardAtLoc = true;
+        }
       }
     }
   }
@@ -396,11 +411,9 @@ export function summarizeAngleWindows(params) {
     };
 
     const built = buildPossessionIntervals(r, target);
-    const matchingIntervals = [];
-    const seenPlayersInRound = new Set();
+    const intervalsByPlayer = new Map();
     for (const iv of built.intervals) {
       if (weaponScope === 'barrier' && !iv.opening) continue;
-      if (seenPlayersInRound.has(iv.playerId)) continue;
       const actor = (r.actors ?? []).find((a) => a.id === iv.playerId);
       if (!actor) continue;
       if (side && actor.side !== side) continue;
@@ -408,13 +421,20 @@ export function summarizeAngleWindows(params) {
       if (params.excludeTeamId && actor.team === params.excludeTeamId) continue;
       if (playerSet && !playerSet.has(actor.id)) continue;
       if (agentSet && !agentSet.has(String(actor.agent).toLowerCase())) continue;
-      seenPlayersInRound.add(iv.playerId);
-      matchingIntervals.push({ iv, actor });
+      let entry = intervalsByPlayer.get(iv.playerId);
+      if (!entry) {
+        entry = { playerId: iv.playerId, actor, spans: [] };
+        intervalsByPlayer.set(iv.playerId, entry);
+      }
+      entry.spans.push(iv);
     }
 
-    for (const { iv, actor } of matchingIntervals) {
-      const rawContacts = extractPlayerWeaponContacts(r, iv.playerId, target, {
-        interval: checkContinuousContacts ? iv : null,
+    const pauses = usePauseAdjusted ? r.livePauseIntervals ?? [] : [];
+    const plantCutoff = prePlantOnly && r.plantMs != null ? r.plantMs : Infinity;
+
+    for (const { playerId, actor, spans } of intervalsByPlayer.values()) {
+      const rawContacts = extractPlayerWeaponContacts(r, playerId, target, {
+        intervals: checkContinuousContacts ? spans : null,
         usePauseAdjusted
       }).filter((c) => !prePlantOnly || r.plantMs == null || c.rawMs < r.plantMs);
 
@@ -426,14 +446,27 @@ export function summarizeAngleWindows(params) {
         continue;
       }
 
+      const effectiveSpans = spans
+        .map((sp) => ({
+          ...sp,
+          startMs: Math.max(0, sp.startMs),
+          endMs: Math.min(sp.endMs, plantCutoff)
+        }))
+        .filter((sp) => sp.endMs > sp.startMs);
+
+      const effectiveSpansAdj = effectiveSpans.map((sp) => ({
+        start: usePauseAdjusted ? adjustElapsedForPauses(sp.startMs, pauses) : sp.startMs,
+        end: usePauseAdjusted ? adjustElapsedForPauses(sp.endMs, pauses) : sp.endMs
+      }));
+
       const centroids = spatialDisabled
         ? null
         : computeFormationCentroids(r.actors, {
-            excludePlayerId: leaveHolderOut ? iv.playerId : null
+            excludePlayerId: leaveHolderOut ? playerId : null
           });
-      const samples = spatialDisabled
+      const sampleGroups = spatialDisabled
         ? []
-        : collectHolderSamples(r, iv.playerId, iv, { usePauseAdjusted, prePlantOnly });
+        : effectiveSpans.map((sp) => collectHolderSamples(r, playerId, sp, { usePauseAdjusted, prePlantOnly }));
 
       // First contact attribution (once per holder-round!)
       const first = contacts[0] ?? null;
@@ -445,7 +478,7 @@ export function summarizeAngleWindows(params) {
         contactTimesByBin[bKey].push(first.tMs);
         contactsOut.push({
           round: r.key,
-          subject: iv.playerId,
+          subject: playerId,
           event: first.eventId,
           ms: Math.trunc(first.tMs),
           ordinal: first.ordinal
@@ -458,7 +491,7 @@ export function summarizeAngleWindows(params) {
               roundKey: r.key,
               seriesId: r.seriesId,
               gameId: r.gameId,
-              playerId: iv.playerId,
+              playerId,
               agent: actor.agent,
               eventId: first.eventId,
               ms: Math.trunc(first.tMs),
@@ -472,20 +505,19 @@ export function summarizeAngleWindows(params) {
         }
       }
 
-      const endEffective = prePlantOnly && r.plantMs != null ? Math.min(iv.endMs, r.plantMs) : iv.endMs;
-      const endAdj = usePauseAdjusted ? adjustElapsedForPauses(endEffective, r.livePauseIntervals ?? []) : endEffective;
-
       const binLabels = {};
       for (const b of TIME_BINS) {
         stats[b.id].start++;
-        const atRisk = b.lo === 0 ? true : endAdj > b.lo;
+        const atRisk = effectiveSpansAdj.some(
+          (sp) => sp.end > sp.start && Math.max(sp.start, b.lo) < Math.min(sp.end, b.hi)
+        );
         if (!atRisk) {
           binLabels[b.id] = 'not_at_risk';
           continue;
         }
         stats[b.id].atRisk++;
         const cls = classifyHolderBin({
-          samples,
+          sampleGroups,
           centroids,
           lo: b.lo,
           hi: b.hi,
@@ -508,7 +540,7 @@ export function summarizeAngleWindows(params) {
                 roundKey: r.key,
                 seriesId: r.seriesId,
                 gameId: r.gameId,
-                playerId: iv.playerId,
+                playerId,
                 agent: actor.agent,
                 label: cls.label,
                 pixel: cls.pixel,
@@ -537,10 +569,13 @@ export function summarizeAngleWindows(params) {
       }
 
       // Fixed [40, 60) sensitivity bin (§5.2)
-      if (endAdj > 40000) {
+      const atRisk4060 = effectiveSpansAdj.some(
+        (sp) => sp.end > sp.start && Math.max(sp.start, 40000) < Math.min(sp.end, 60000)
+      );
+      if (atRisk4060) {
         fixed40to60.atRisk++;
         const cls4060 = classifyHolderBin({
-          samples,
+          sampleGroups,
           centroids,
           lo: 40000,
           hi: 60000,

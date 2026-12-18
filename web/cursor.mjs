@@ -155,6 +155,7 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
   let endMs = 48000;
   let currentMs = 0;
   let playing = false;
+  let locked = false;
   let speed = 1;
   let skipGaps = false;
   let gapRanges = [];
@@ -177,7 +178,11 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
   }
 
   function stepFrame(perfNow) {
-    if (!playing) return;
+    if (!playing || locked || endMs <= startMs) {
+      playing = false;
+      rafId = null;
+      return;
+    }
     if (lastPerfMs === 0) lastPerfMs = perfNow;
     const dt = Math.min(100, Math.max(0, perfNow - lastPerfMs));
     lastPerfMs = perfNow;
@@ -198,7 +203,7 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
 
   return {
     configure(round, { cueMs = null, focalPlayer = null } = {}) {
-      if (!round) return;
+      if (locked || !round) return;
       startMs = round.start;
       endMs = round.end;
       const indexed = indexRoundSamples(round);
@@ -221,17 +226,43 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
       onTick?.(currentMs, playing);
     },
 
+    reset({ lock = false } = {}) {
+      playing = false;
+      if (rafId != null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      lastPerfMs = 0;
+      startMs = 0;
+      endMs = 0;
+      currentMs = 0;
+      gapRanges = [];
+      beatTimes = [];
+      if (lock) locked = true;
+      onTick?.(currentMs, playing);
+    },
+
+    setLocked(enabled) {
+      locked = Boolean(enabled);
+      if (locked && playing) {
+        this.pause();
+      }
+    },
+
     seek(ms) {
+      if (locked || endMs <= startMs) return;
       currentMs = clamp(ms);
       onTick?.(currentMs, playing);
     },
 
     nudge(deltaMs) {
+      if (locked || endMs <= startMs) return;
       currentMs = clamp(currentMs + deltaMs);
       onTick?.(currentMs, playing);
     },
 
     stepEvent(direction = 1) {
+      if (locked || beatTimes.length === 0) return;
       if (direction > 0) {
         const next = beatTimes.find((t) => t > currentMs + 20);
         if (next != null) currentMs = next;
@@ -243,6 +274,7 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
     },
 
     play() {
+      if (locked || endMs <= startMs) return;
       if (reducedMotion) {
         // Under prefers-reduced-motion, do not autoplay continuously; step to next beat cleanly.
         this.stepEvent(1);
@@ -269,11 +301,16 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
     },
 
     togglePlay() {
+      if (locked || endMs <= startMs) {
+        if (playing) this.pause();
+        return;
+      }
       if (playing) this.pause();
       else this.play();
     },
 
     setSpeed(nextSpeed) {
+      if (locked) return;
       if ([0.25, 1, 2].includes(nextSpeed)) {
         speed = nextSpeed;
         onTick?.(currentMs, playing);
@@ -281,6 +318,7 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
     },
 
     setSkipGaps(enabled) {
+      if (locked) return;
       skipGaps = Boolean(enabled);
       onTick?.(currentMs, playing);
     },
@@ -291,7 +329,7 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
     },
 
     getState() {
-      return { startMs, endMs, currentMs, playing, speed, skipGaps, beatTimes, gapRanges };
+      return { startMs, endMs, currentMs, playing, locked, speed, skipGaps, beatTimes, gapRanges };
     },
   };
 }

@@ -178,17 +178,18 @@ export function createControls({
   }
 
   async function switchLayer(layer) {
+    if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
     const defaultWeapon = adapter.mode === 'local' ? 'operator' : 'long-rifle';
     const defaultAbilities = adapter.mode === 'local' ? (adapter.initialQuery?.abilities ?? []) : ['wire-anchor'];
     if (layer === 'hold') {
       await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
-      cursor.seek(12400);
+      if (!store.state.expired && store.state.error?.code !== 'EXPIRED') cursor.seek(12400);
     } else if (layer === 'estimate') {
       await store.updateQuery({ layer: 'estimate', phase: null, weapons: [] });
-      cursor.seek(14800);
+      if (!store.state.expired && store.state.error?.code !== 'EXPIRED') cursor.seek(14800);
     } else {
       await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities });
-      cursor.seek(-3500);
+      if (!store.state.expired && store.state.error?.code !== 'EXPIRED') cursor.seek(-3500);
     }
   }
 
@@ -209,7 +210,9 @@ export function createControls({
       btn.setAttribute('aria-pressed', String(active));
       btn.addEventListener('click', async () => {
         await switchLayer(item.layer);
-        access.announce(`Switched view to ${item.label}.`);
+        if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
+          access.announce(`Switched view to ${item.label}.`);
+        }
       });
       bar.append(btn);
     }
@@ -453,6 +456,7 @@ export function createControls({
         }
         btn.addEventListener('click', async () => {
           await store.selectRound(ref.round, { asCompare: false });
+          if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
           const cue = Math.max(-15000, ref.ms - 3000);
           cursor.seek(state.query.layer === 'hold' ? ref.ms : cue);
           access.announce(`Loaded supporting round at ${formatElapsedMs(ref.ms)}.`);
@@ -486,6 +490,7 @@ export function createControls({
           }
           btn.addEventListener('click', async () => {
             await store.selectRound(ref.round, { asCompare: true });
+            if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
             if (!compare.isActive()) compare.toggleLatch();
             access.announce('Paired exception round for comparison.');
           });
@@ -785,6 +790,30 @@ export function createControls({
   }
 
   function renderTimeline(state, cursorState) {
+    const isExpired = Boolean(state.expired || state.error?.code === 'EXPIRED' || cursorState.locked);
+    dom.playBtn.disabled = isExpired;
+    dom.prevEventBtn.disabled = isExpired;
+    dom.nextEventBtn.disabled = isExpired;
+    dom.skipGapsBtn.disabled = isExpired;
+    dom.scrubber.disabled = isExpired;
+    for (const btn of dom.speedBtns) {
+      btn.disabled = isExpired;
+    }
+
+    if (isExpired) {
+      dom.playBtn.textContent = 'Play';
+      dom.playBtn.setAttribute('aria-pressed', 'false');
+      dom.skipGapsBtn.classList.remove('is-active');
+      dom.skipGapsBtn.setAttribute('aria-pressed', 'false');
+      dom.scrubber.min = '0';
+      dom.scrubber.max = '0';
+      dom.scrubber.value = '0';
+      dom.timeReadout.textContent = '--';
+      dom.roundReadout.textContent = 'No round';
+      dom.scrubberVisual.replaceChildren();
+      return;
+    }
+
     dom.playBtn.textContent = cursorState.playing ? 'Pause' : 'Play';
     dom.playBtn.setAttribute('aria-pressed', String(cursorState.playing));
 
@@ -834,6 +863,7 @@ export function createControls({
   }
 
   function toggleInspect(open, tab = null, triggerEl = null) {
+    if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
     const next = open == null ? !store.state.inspectOpen : open;
     if (next) {
       access.rememberFocus(triggerEl || dom.inspectBtn);
@@ -850,6 +880,7 @@ export function createControls({
   }
 
   function toggleFilters(open, triggerEl = null) {
+    if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
     const next = open == null ? !store.state.filtersOpen : open;
     if (next) {
       access.rememberFocus(triggerEl || dom.filtersBtn);
@@ -866,7 +897,9 @@ export function createControls({
     for (const btn of dom.layerBtns) {
       btn.addEventListener('click', async () => {
         await switchLayer(btn.dataset.layerBtn);
-        access.announce(`Switched view to ${btn.textContent}.`);
+        if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
+          access.announce(`Switched view to ${btn.textContent}.`);
+        }
       });
     }
 
@@ -887,26 +920,43 @@ export function createControls({
     dom.fitBtn.addEventListener('click', () => {
       camera.fit();
       canvasApi.invalidateBase();
-      access.announce('Map zoom reset to fit.');
+      if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
+        access.announce('Map zoom reset to fit.');
+      }
     });
     dom.printBtn.addEventListener('click', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       renderPrintBrief(dom.printBrief, store.state);
       window.print();
     });
 
     // Timeline controls
-    dom.playBtn.addEventListener('click', () => cursor.togglePlay());
-    dom.prevEventBtn.addEventListener('click', () => cursor.stepEvent(-1));
-    dom.nextEventBtn.addEventListener('click', () => cursor.stepEvent(1));
+    dom.playBtn.addEventListener('click', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
+      cursor.togglePlay();
+    });
+    dom.prevEventBtn.addEventListener('click', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
+      cursor.stepEvent(-1);
+    });
+    dom.nextEventBtn.addEventListener('click', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
+      cursor.stepEvent(1);
+    });
     for (const btn of dom.speedBtns) {
-      btn.addEventListener('click', () => cursor.setSpeed(Number(btn.dataset.speedBtn)));
+      btn.addEventListener('click', () => {
+        if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
+        cursor.setSpeed(Number(btn.dataset.speedBtn));
+      });
     }
     dom.skipGapsBtn.addEventListener('click', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       const next = !cursor.getState().skipGaps;
       cursor.setSkipGaps(next);
       store.setLocalUi({ skipGaps: next }, 'skip-gaps');
     });
     dom.scrubber.addEventListener('input', () => {
+      if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       cursor.pause();
       cursor.seek(Number(dom.scrubber.value));
     });
@@ -956,16 +1006,22 @@ export function createControls({
   }
 
   function sync(state, cursorState) {
+    const isExpired = Boolean(state.expired || state.error?.code === 'EXPIRED');
     // Top bar states
     for (const btn of dom.layerBtns) {
-      const active = btn.dataset.layerBtn === state.query.layer;
+      const active = !isExpired && btn.dataset.layerBtn === state.query.layer;
+      btn.disabled = isExpired;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
 
-    dom.undoBtn.disabled = state.undoStack.length === 0;
-    dom.filtersPanel.hidden = !state.filtersOpen;
-    dom.filtersBtn.setAttribute('aria-expanded', String(state.filtersOpen));
+    dom.undoBtn.disabled = isExpired || state.undoStack.length === 0;
+    dom.resetBtn.disabled = isExpired;
+    dom.filtersBtn.disabled = isExpired;
+    dom.inspectBtn.disabled = isExpired;
+    dom.printBtn.disabled = isExpired;
+    dom.filtersPanel.hidden = isExpired || !state.filtersOpen;
+    dom.filtersBtn.setAttribute('aria-expanded', String(!isExpired && state.filtersOpen));
 
     const localScope = state.view?.scope ?? adapter.scope;
     dom.provenancePill.textContent =

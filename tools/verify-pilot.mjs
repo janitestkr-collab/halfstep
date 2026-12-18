@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLicenseValid } from '../local/expiry.mjs';
-import { ALLOWED_STARTER_PATTERNS, resolveDataDir, resolveStarterChild } from '../local/paths.mjs';
+import { ALLOWED_STARTER_PATTERNS, resolveCacheDir, resolveDataDir, resolveStarterChild } from '../local/paths.mjs';
 import { loadIndexes, resolveSquadPresets } from '../local/indexes.mjs';
 import { loadSeriesSupplement, streamZstdJsonl } from '../local/stream.mjs';
 import { SeriesReducer } from '../local/reducer.mjs';
@@ -345,7 +345,8 @@ function compareWithExternalExpectations(computed, expected, tolM = 0.02) {
 
 async function main() {
   const dataDir = resolveDataDir();
-  assertLicenseValid({ dataDir, requireLicenseFile: true });
+  const cacheDir = resolveCacheDir({ create: false });
+  assertLicenseValid({ dataDir, cacheDir, requireLicenseFile: true });
   const indexes = loadIndexes(dataDir);
   const presets = resolveSquadPresets(indexes);
 

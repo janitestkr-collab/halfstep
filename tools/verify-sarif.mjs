@@ -8,6 +8,90 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_REQUIRED_SCOPE_PREFIXES = Object.freeze(['engine/', 'local/', 'web/']);
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function stripFileScheme(uri) {
+  let u = uri.trim().replace(/\\/g, '/');
+  if (/^file:\/\/\/[A-Za-z]:\//i.test(u)) {
+    u = u.slice('file:///'.length);
+  } else if (u.startsWith('file://localhost/')) {
+    u = u.slice('file://localhost/'.length);
+  } else if (u.startsWith('file:///')) {
+    u = u.slice('file:///'.length);
+  } else if (u.startsWith('file://')) {
+    u = u.slice('file://'.length);
+  }
+  return u;
+}
+
+function normalizeBasePrefix(rawBase) {
+  if (typeof rawBase !== 'string' || !rawBase.trim()) return null;
+  let b = stripFileScheme(rawBase);
+  if (!b.endsWith('/')) b += '/';
+  return b;
+}
+
+/**
+ * Normalize a SARIF artifact URI to a strict repo-relative POSIX `.mjs` source path.
+ * Returns null for directories (ending in `/`), traversal segments, unresolved absolute paths,
+ * or non-source files.
+ */
+export function normalizeSarifArtifactUri(rawUri, { run = null, repoRoot = DEFAULT_REPO_ROOT } = {}) {
+  if (typeof rawUri !== 'string') return null;
+  let u = stripFileScheme(rawUri);
+  if (!u || u.includes('\0')) return null;
+
+  // Strip known SARIF originalUriBaseIds prefix (if artifact URI included the base)
+  const baseIds = run?.originalUriBaseIds;
+  if (baseIds && typeof baseIds === 'object') {
+    for (const entry of Object.values(baseIds)) {
+      const base = normalizeBasePrefix(entry?.uri);
+      if (base && u.startsWith(base)) {
+        u = u.slice(base.length);
+        break;
+      }
+    }
+  }
+
+  // Strip repoRoot absolute prefix when artifact URI used an absolute file:/// path
+  if (repoRoot) {
+    let rootNorm = path.resolve(repoRoot).replace(/\\/g, '/');
+    if (rootNorm.startsWith('/')) rootNorm = rootNorm.slice(1);
+    if (!rootNorm.endsWith('/')) rootNorm += '/';
+    const cmpU = process.platform === 'win32' ? u.toLowerCase() : u;
+    const cmpRoot = process.platform === 'win32' ? rootNorm.toLowerCase() : rootNorm;
+    if (cmpU.startsWith(cmpRoot)) {
+      u = u.slice(rootNorm.length);
+    }
+  }
+
+  // Strip leading ./ segments
+  u = u.replace(/^(?:\.\/)+/, '');
+
+  // Reject directories, absolute paths, and traversal/empty segments
+  if (!u || u.endsWith('/') || u.startsWith('/') || /^[A-Za-z]:\//.test(u)) {
+    return null;
+  }
+  const segments = u.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    return null;
+  }
+
+  // Require a real `.mjs` source file (non-empty basename before `.mjs`)
+  const basename = segments[segments.length - 1];
+  if (!/^[^/]+\.mjs$/.test(basename) || basename === '.mjs') {
+    return null;
+  }
+
+  return u;
+}
+
+function matchesRequiredScopeFile(normalizedUri, prefix) {
+  const cleanPrefix = prefix.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!cleanPrefix || !normalizedUri.startsWith(cleanPrefix)) return false;
+  const rest = normalizedUri.slice(cleanPrefix.length);
+  return /^(?:[^/]+\/)*[^/]+\.mjs$/.test(rest) && !rest.endsWith('/.mjs') && rest !== '.mjs';
+}
 
 function isRuleEnabled(rule, disabledRuleIds) {
   if (!rule || typeof rule !== 'object') return false;
@@ -20,7 +104,7 @@ function isRuleEnabled(rule, disabledRuleIds) {
 /**
  * Verify a parsed SARIF 2.1.0 report object against §11.1.4 requirements.
  * @param {any} sarif
- * @param {{ requiredScopePrefixes?: string[] }} [opts]
+ * @param {{ requiredScopePrefixes?: string[], repoRoot?: string }} [opts]
  */
 export function verifySarifObject(sarif, opts = {}) {
   const failures = [];
@@ -39,6 +123,7 @@ export function verifySarifObject(sarif, opts = {}) {
   let completedInvocations = 0;
   let toolErrorCount = 0;
   const scannedArtifacts = new Set();
+  const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
 
   for (let i = 0; i < sarif.runs.length; i++) {
     const run = sarif.runs[i];
@@ -74,9 +159,9 @@ export function verifySarifObject(sarif, opts = {}) {
     }
 
     for (const art of run?.artifacts ?? []) {
-      const uri = art?.location?.uri;
-      if (typeof uri === 'string' && uri.trim().length > 0) {
-        scannedArtifacts.add(uri.replace(/\\/g, '/'));
+      const normalized = normalizeSarifArtifactUri(art?.location?.uri, { run, repoRoot });
+      if (normalized) {
+        scannedArtifacts.add(normalized);
       }
     }
 
@@ -92,7 +177,7 @@ export function verifySarifObject(sarif, opts = {}) {
   const required = opts.requiredScopePrefixes ?? [];
   if (required.length > 0) {
     for (const prefix of required) {
-      const found = Array.from(scannedArtifacts).some((u) => u.startsWith(prefix) || u.includes(`/${prefix}`));
+      const found = Array.from(scannedArtifacts).some((u) => matchesRequiredScopeFile(u, prefix));
       if (!found) failures.push(`missing_expected_scope_${prefix}`);
     }
   }

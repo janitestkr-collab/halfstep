@@ -17,7 +17,7 @@ export function renderPrintBrief(container, state) {
   container.replaceChildren();
 
   const view = state.view;
-  if (!view || state.error?.code === 'EXPIRED') return;
+  if (!view || state.expired || state.error?.code === 'EXPIRED') return;
 
   const isFiction = state.mode === 'fiction';
   const mark = view.marks.find((m) => m.key === state.selectedMarkKey) ?? view.marks[0];

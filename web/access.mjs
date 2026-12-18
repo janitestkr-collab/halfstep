@@ -5,13 +5,29 @@
 export function createAccessController({ liveEl, onStepTime, onStepEvent, onTogglePlay, onEscape, onFit }) {
   let lastTriggerEl = null;
   let lastFocusSelector = null;
+  let pendingAnnounceRaf = null;
+
+  function clear() {
+    if (pendingAnnounceRaf != null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(pendingAnnounceRaf);
+    }
+    pendingAnnounceRaf = null;
+    if (liveEl) {
+      liveEl.textContent = '';
+    }
+  }
 
   function announce(message) {
     if (!liveEl || !message) return;
+    if (pendingAnnounceRaf != null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(pendingAnnounceRaf);
+      pendingAnnounceRaf = null;
+    }
     liveEl.textContent = '';
     // Re-assign on next frame so screen readers always announce repeated statuses
     if (typeof requestAnimationFrame !== 'undefined') {
-      requestAnimationFrame(() => {
+      pendingAnnounceRaf = requestAnimationFrame(() => {
+        pendingAnnounceRaf = null;
         liveEl.textContent = message;
       });
     } else {
@@ -94,6 +110,7 @@ export function createAccessController({ liveEl, onStepTime, onStepEvent, onTogg
       return () => win.removeEventListener('keydown', handleKeyDown);
     },
     announce,
+    clear,
     rememberFocus,
     restoreFocus,
     focusFirst,

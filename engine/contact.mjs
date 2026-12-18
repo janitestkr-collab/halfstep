@@ -54,7 +54,18 @@ export function adjustElapsedForPauses(rawMs, pauseIntervals) {
 export function extractPlayerWeaponContacts(round, playerId, weaponId, opts = {}) {
   const target = normalizeWeaponId(weaponId);
   const interval = opts.interval ?? null;
+  const intervals = Array.isArray(opts.intervals) ? opts.intervals : null;
   const pauses = opts.usePauseAdjusted ? round.livePauseIntervals ?? [] : [];
+
+  const inOwnership = (tMs) => {
+    if (intervals) {
+      return intervals.some((iv) => tMs >= iv.startMs && (iv.endReason === 'drop' ? tMs < iv.endMs : tMs <= iv.endMs));
+    }
+    if (interval) {
+      return tMs >= interval.startMs && (interval.endReason === 'drop' ? tMs < interval.endMs : tMs <= interval.endMs);
+    }
+    return true;
+  };
 
   const dedup = new Map(); // `${targetId}\0${tMs}` -> contact
 
@@ -62,7 +73,7 @@ export function extractPlayerWeaponContacts(round, playerId, weaponId, opts = {}
     if (d.actorId !== playerId) continue;
     if (d.ambiguousSource || normalizeWeaponId(d.source) !== target) continue;
     if (d.damageAmount <= 0 || d.tMs < 0) continue;
-    if (interval && (d.tMs < interval.startMs || d.tMs > interval.endMs)) continue;
+    if (!inOwnership(d.tMs)) continue;
 
     const adjMs = adjustElapsedForPauses(d.tMs, pauses);
     const key = `${d.targetId}\u0000${d.tMs}`;
@@ -96,7 +107,7 @@ export function extractPlayerWeaponContacts(round, playerId, weaponId, opts = {}
   for (const k of round.kills ?? []) {
     if (k.reversed || k.actorId !== playerId || k.tMs < 0) continue;
     if (!k.weapons?.some((w) => normalizeWeaponId(w) === target)) continue;
-    if (interval && (k.tMs < interval.startMs || k.tMs > interval.endMs)) continue;
+    if (!inOwnership(k.tMs)) continue;
 
     const adjMs = adjustElapsedForPauses(k.tMs, pauses);
     const key = `${k.targetId}\u0000${k.tMs}`;

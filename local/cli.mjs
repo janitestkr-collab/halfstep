@@ -16,6 +16,7 @@ import { hashFileSha256, loadSeriesSupplement, streamZstdJsonl } from './stream.
 import { SeriesReducer } from './reducer.mjs';
 import {
   compactSeriesPayload,
+  computeSeriesMetadataSha256,
   isShardFresh,
   loadManifest,
   removeManifestEntry,
@@ -90,7 +91,8 @@ export async function ingestSeriesBatch(params) {
       continue;
     }
 
-    if (!params.force && isShardFresh(cacheDir, manifest, seriesMeta.seriesId, inputSha256, supplementSha256)) {
+    const metadataSha256 = computeSeriesMetadataSha256(seriesMeta);
+    if (!params.force && isShardFresh(cacheDir, manifest, seriesMeta.seriesId, inputSha256, supplementSha256, metadataSha256)) {
       const entry = manifest.entries[seriesMeta.seriesId];
       quarantinedIds.delete(seriesMeta.seriesId);
       resumed++;
@@ -136,7 +138,8 @@ export async function ingestSeriesBatch(params) {
     const compact = compactSeriesPayload(reduced);
     const entry = writeCompactShard(cacheDir, manifest, seriesMeta.seriesId, compact, {
       inputSha256,
-      supplementSha256
+      supplementSha256,
+      metadataSha256
     });
     quarantinedIds.delete(seriesMeta.seriesId);
     totalValidGames += entry.validGames;

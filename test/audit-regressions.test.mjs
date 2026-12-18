@@ -9,6 +9,9 @@ import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 import { encodeRoundKey } from '../contracts/canonical.mjs';
 import { validateView } from '../contracts/validate.mjs';
@@ -26,7 +29,9 @@ import { buildPracticeCall } from '../engine/advice.mjs';
 import { evaluatePromotionGate } from '../engine/uncertainty.mjs';
 import { runLandmarkTrial } from '../engine/trial.mjs';
 import { createLoopbackAdapter } from '../web/adapters/loopback.mjs';
-import { createWorkbenchState } from '../web/state.mjs';
+import { createWorkbenchState, createExpiryMonitor } from '../web/state.mjs';
+import { createPlaybackCursor } from '../web/cursor.mjs';
+import { renderPrintBrief } from '../web/brief.mjs';
 import { computeCellRectCm, computeValidatedCastFan } from '../web/canvas.mjs';
 import { createAccessController } from '../web/access.mjs';
 import { verifySarifObject } from '../tools/verify-sarif.mjs';
@@ -1368,13 +1373,497 @@ test('P2-5: verify-sarif rejects disabled rules, empty artifacts, and enforces d
       })
     );
     const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath], {
-      cwd: path.resolve('D:/slave2-work/halfstep'),
+      cwd: REPO_ROOT,
       encoding: 'utf8'
     });
     assert.equal(cli.status, 1);
     const out = JSON.parse(cli.stdout);
     assert.equal(out.status, 'HOLD');
     assert.ok(out.failures.includes('missing_expected_scope_web/'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R2 P0-1a: compare 403 EXPIRED purges all state in both arrival orders, locks cursor, clears live/brief, and chains >24.8d timers', async () => {
+  const makeMockView = (rev) => ({
+    v: 1,
+    mode: 'local',
+    corpus: 'syn-r2',
+    digest: 'digest-r2',
+    revision: rev,
+    query: { team: 'c9', map: 'quarry', leagues: ['VCT'], sides: ['defender'], weapons: ['operator'], abilities: [], layer: 'origin' },
+    scope: 'complete',
+    marks: [
+      {
+        key: 'origin:m1',
+        kind: 'origin',
+        stat: { unit: 'round', hits: 1, eligible: 2, observed: 2, series: 1, games: 1, unknown: 0, win: 1, lowBp: null, highBp: null },
+        evidence: [{ round: 'r1', subject: 'p1', event: 'e1', ms: -3500, ordinal: 1 }],
+        exceptions: [{ round: 'r2', subject: 'p1', event: 'e2', ms: -3500, ordinal: 2 }]
+      }
+    ],
+    profiles: [],
+    veto: [],
+    call: { rule: 'r', action: 'Check mid', lane: null, ms: null, support: null, exception: null, effect: null },
+    exclusions: []
+  });
+  const makeMockReplay = (roundKey, num) => ({
+    v: 1,
+    revision: 1,
+    digest: 'digest-r2',
+    round: {
+      key: roundKey,
+      number: num,
+      patch: '11.04',
+      start: -10000,
+      end: 20000,
+      bounds: [[0, 0], [10000, 10000]],
+      actors: [],
+      casts: [],
+      spans: [],
+      samples: [],
+      beats: [],
+      flags: []
+    }
+  });
+
+  // Both arrival orders: compare 403 BEFORE primary 200, AND primary 200 BEFORE compare 403
+  for (const order of ['compare-first', 'primary-first']) {
+    let resolvePrimary;
+    let rejectCompare;
+    const primaryP = new Promise((res) => { resolvePrimary = res; });
+    const compareP = new Promise((_, rej) => { rejectCompare = rej; });
+    let cleared = false;
+
+    const adapter = {
+      mode: 'local',
+      scope: 'complete',
+      catalog: { teams: [{ id: 'c9', name: 'C9' }], maps: [{ id: 'quarry', name: 'Quarry' }] },
+      initialQuery: { team: 'c9', map: 'quarry', leagues: ['VCT'], sides: ['defender'], layer: 'origin' },
+      clearVolatileData() {
+        cleared = true;
+        this.catalog = null;
+      },
+      async queryView(_q, rev) {
+        return makeMockView(rev);
+      },
+      getReplay(ref) {
+        if (ref.round === 'r1') return primaryP;
+        return compareP;
+      }
+    };
+
+    const store = createWorkbenchState(adapter);
+    const cursor = createPlaybackCursor({ reducedMotion: false });
+    cursor.configure(makeMockReplay('r1', 1).round, { cueMs: -3500 });
+    const liveEl = { textContent: 'Previous status announcement' };
+    const access = createAccessController({ liveEl });
+    const briefChildren = [];
+    const briefContainer = {
+      replaceChildren(...nodes) {
+        briefChildren.length = 0;
+        briefChildren.push(...nodes);
+      }
+    };
+
+    store.subscribe((st, reason) => {
+      if (reason === 'expired' || st.expired || st.error?.code === 'EXPIRED') {
+        cursor.reset({ lock: true });
+        access.clear();
+        renderPrintBrief(briefContainer, st);
+      }
+    });
+
+    const refreshP = store.refresh('boot');
+    await new Promise((r) => setTimeout(r, 15));
+
+    const expErr = new Error('Local API error (EXPIRED)');
+    expErr.envelope = { v: 1, code: 'EXPIRED', revision: 1, retryable: false };
+
+    if (order === 'compare-first') {
+      rejectCompare(expErr);
+      await new Promise((r) => setTimeout(r, 15));
+      resolvePrimary(makeMockReplay('r1', 1));
+    } else {
+      resolvePrimary(makeMockReplay('r1', 1));
+      await new Promise((r) => setTimeout(r, 15));
+      rejectCompare(expErr);
+    }
+
+    const resView = await refreshP;
+    assert.equal(resView, null, `${order}: refresh must return null on compare EXPIRED`);
+    assert.equal(cleared, true, `${order}: adapter volatile data must be cleared`);
+    assert.equal(adapter.catalog, null, `${order}: adapter.catalog must be null`);
+    assert.equal(store.state.expired, true, `${order}: state.expired must be true`);
+    assert.equal(store.state.error?.code, 'EXPIRED', `${order}: state.error.code must be EXPIRED`);
+    assert.equal(store.state.view, null, `${order}: state.view must be null`);
+    assert.equal(store.state.activeReplay, null, `${order}: state.activeReplay must be null`);
+    assert.equal(store.state.compareReplay, null, `${order}: state.compareReplay must be null`);
+    assert.equal(store.state.query.team, '', `${order}: state.query.team must be purged`);
+    assert.deepEqual(store.state.vetoPool, [], `${order}: state.vetoPool must be purged`);
+    assert.equal(briefChildren.length, 0, `${order}: print brief must be empty (0 chars)`);
+    assert.equal(liveEl.textContent, '', `${order}: accessibility live text must be cleared`);
+
+    // Cursor must be stopped, reset to empty range 0..0, and locked against Play()
+    cursor.play();
+    const cs = cursor.getState();
+    assert.equal(cs.playing, false, `${order}: cursor.play() must be a no-op after expiry`);
+    assert.equal(cs.startMs, 0, `${order}: cursor startMs must be reset to 0`);
+    assert.equal(cs.endMs, 0, `${order}: cursor endMs must be reset to 0`);
+    assert.equal(cs.currentMs, 0, `${order}: cursor currentMs must be reset to 0`);
+    assert.equal(cs.locked, true, `${order}: cursor must be locked after expiry`);
+  }
+
+  // Exact R2 live loopback reproduction: 2nd /v1/replay returns 403 EXPIRED
+  const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter({ extraLiveSnapshot: true });
+  let srv = null;
+  try {
+    const indexes = loadIndexes(dataDir);
+    await ingestSeriesBatch({ dataDir, cacheDir, seriesEntries: indexes.seriesList, scope: 'complete', force: true });
+    const now = Date.parse('2026-12-20T00:00:00Z');
+    const env = { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' };
+    let replayHits = 0;
+    srv = createLocalServer({
+      dataDir,
+      cacheDir,
+      env,
+      host: '127.0.0.1',
+      port: 0,
+      nowFn: () => (replayHits >= 2 ? Date.parse(env.HALFSTEP_LICENSE_EXPIRES_AT) : now)
+    });
+    const { port, nonce } = await srv.listen();
+    srv.server.prependListener('request', (req) => {
+      if (req.url === '/v1/replay') ++replayHits;
+    });
+    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
+    await adapter.init();
+    const store = createWorkbenchState(adapter);
+    const out = await store.refresh('boot');
+    assert.equal(out, null);
+    assert.equal(store.state.error?.code, 'EXPIRED');
+    assert.equal(store.state.view, null);
+    assert.equal(store.state.activeReplay, null);
+    assert.equal(store.state.compareReplay, null);
+    assert.equal(store.state.query.team, '');
+    assert.deepEqual(store.state.vetoPool, []);
+    assert.equal(adapter.catalog, null);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+
+  // Chained timer > 2,147,483,647 ms + visibilitychange re-check
+  let fakeNow = Date.parse('2026-12-20T00:00:00Z');
+  const expMs = fakeNow + 2147483647 + 60000;
+  const scheduledDelays = [];
+  let pendingCb = null;
+  let expireCount = 0;
+  const mon = createExpiryMonitor({
+    expiresAt: expMs,
+    nowFn: () => fakeNow,
+    onExpire: () => { expireCount++; },
+    setTimeoutFn: (fn, ms) => {
+      scheduledDelays.push(ms);
+      pendingCb = fn;
+      return scheduledDelays.length;
+    },
+    clearTimeoutFn: () => { pendingCb = null; }
+  });
+  mon.check();
+  assert.deepEqual(scheduledDelays, [2147483647]);
+  assert.equal(expireCount, 0);
+  fakeNow += 2147483647;
+  pendingCb();
+  assert.deepEqual(scheduledDelays, [2147483647, 60000]);
+  assert.equal(expireCount, 0);
+  fakeNow += 60000;
+  // Simulate visibilitychange re-check triggering immediate expiry
+  const visListeners = [];
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener: (ev, fn) => { if (ev === 'visibilitychange') visListeners.push(fn); },
+    removeEventListener: () => {}
+  };
+  mon.attach({ addEventListener: () => {}, removeEventListener: () => {} }, doc);
+  visListeners[0]();
+  assert.equal(expireCount, 1);
+});
+
+test('R2 P0-1b: strict calendar date validation rejects 2027-02-30 and verify-pilot enforces receipt_revoked identically to cli', () => {
+  const now = Date.parse('2026-12-20T00:00:00Z');
+  for (const badDate of ['2027-02-30', '2027-02-30T00:00:00Z', '2027-02-29T00:00:00Z', '2027-04-31T12:00:00Z', '2027-01-31T00:00:00']) {
+    const res = checkLicense({
+      now,
+      env: { HALFSTEP_TERMS_ACK: 'true', HALFSTEP_LICENSE_EXPIRES_AT: badDate }
+    });
+    assert.equal(res.ok, false, `Invalid calendar/tz date must be rejected: ${badDate}`);
+    assert.equal(res.code, 'EXPIRED');
+  }
+  const leapOk = checkLicense({
+    now,
+    env: { HALFSTEP_TERMS_ACK: 'true', HALFSTEP_LICENSE_EXPIRES_AT: '2028-02-29T00:00:00Z' }
+  });
+  assert.equal(leapOk.ok, true);
+
+  // Entry-point parity: revoked cache receipt blocks BOTH local/cli.mjs pilot AND tools/verify-pilot.mjs
+  const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter();
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheDir, 'license-receipt.json'),
+      JSON.stringify({ status: 'active', revoked: true, termsAcknowledged: true, expiresAt: '2027-01-31T00:00:00Z' })
+    );
+    const childEnv = {
+      ...process.env,
+      STL_DATA_DIR: dataDir,
+      HALFSTEP_CACHE_DIR: cacheDir,
+      HALFSTEP_TERMS_ACK: 'true',
+      HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z'
+    };
+    const cliRes = spawnSync(process.execPath, ['local/cli.mjs', 'pilot'], {
+      cwd: REPO_ROOT,
+      env: childEnv,
+      encoding: 'utf8'
+    });
+    const pilotRes = spawnSync(process.execPath, ['tools/verify-pilot.mjs'], {
+      cwd: REPO_ROOT,
+      env: childEnv,
+      encoding: 'utf8'
+    });
+    assert.equal(cliRes.status, 1);
+    assert.equal(pilotRes.status, 1);
+    const cliErr = JSON.parse(cliRes.stderr);
+    const pilotErr = JSON.parse(pilotRes.stderr);
+    assert.equal(cliErr.code, 'EXPIRED');
+    assert.equal(pilotErr.code, 'EXPIRED');
+    assert.match(cliErr.message, /receipt_revoked/);
+    assert.match(pilotErr.message, /receipt_revoked/);
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('R2 P1-2: holds and atRisk enforce strict half-open [start, end) ownership and never pair across disjoint re-acquisition spans', () => {
+  // 1. Late pickup at 30,000 ms ([30000, 55000)) under weaponScope='ever':
+  //    samples at 5,000/6,000 ms and 25,000/26,000 ms MUST be excluded -> 0-20s and 20-40s are 0/0!
+  const q1 = buildQuarryFixture();
+  const rPickup = structuredClone(q1.rounds[0]);
+  for (const a of rPickup.actors) {
+    if (a.id === 'p-awper') {
+      a.items = ['classic'];
+      a.prepItems = ['classic'];
+    }
+  }
+  rPickup.weaponEvents = [
+    { kind: 'pickup', playerId: 'p-awper', teamId: 'team-alpha', itemId: 'operator', tMs: 30000, ordinal: 500, eventId: 'ev-pk-30k', reversed: false }
+  ];
+  const angPickup = summarizeAngleWindows({
+    rounds: [rPickup],
+    teamId: 'team-alpha',
+    side: 'defender',
+    weaponId: 'operator',
+    weaponScope: 'ever'
+  });
+  const w0 = angPickup.windows.find((w) => w.bin === '0-20');
+  const w1 = angPickup.windows.find((w) => w.bin === '20-40');
+  const w2 = angPickup.windows.find((w) => w.bin === '40+');
+  assert.equal(w0.atRisk, 0, '0-20 atRisk must be 0 when weapon is picked up at 30,000 ms');
+  assert.equal(`${w0.forward}/${w0.observable}`, '0/0');
+  assert.equal(w1.atRisk, 1, '20-40 atRisk must be 1 because [30000,55000) overlaps [20000,40000)');
+  assert.equal(`${w1.forward}/${w1.observable}`, '0/0', 'Samples at 25s/26s before 30s pickup must be excluded');
+  assert.equal(w2.atRisk, 1);
+  assert.ok(angPickup.holdObservations.every((h) => h.ms >= 30000), 'No hold evidence may precede pickup at 30,000 ms');
+
+  // 2. Drop at 6,000 ms ([0, 6000)): sample at exactly 6,000 ms MUST be excluded -> 5,000/6,000 pair must NOT form!
+  const q2 = buildQuarryFixture();
+  const rDrop = structuredClone(q2.rounds[0]);
+  rDrop.weaponEvents = [
+    { kind: 'drop', playerId: 'p-awper', teamId: 'team-alpha', itemId: 'operator', tMs: 6000, ordinal: 500, eventId: 'ev-dr-6k', reversed: false }
+  ];
+  const angDrop = summarizeAngleWindows({
+    rounds: [rDrop],
+    teamId: 'team-alpha',
+    side: 'defender',
+    weaponId: 'operator',
+    weaponScope: 'barrier'
+  });
+  const d0 = angDrop.windows.find((w) => w.bin === '0-20');
+  const d1 = angDrop.windows.find((w) => w.bin === '20-40');
+  assert.equal(d0.atRisk, 1);
+  assert.equal(`${d0.forward}/${d0.observable}`, '0/0', 'Drop at 6,000 ms must exclude 6,000 ms sample (half-open)');
+  assert.equal(d1.atRisk, 0);
+
+  // 3. Disjoint re-acquisition: [0, 6000) drop + [7000, 55000) pickup with samples at 5,500 ms and 7,000 ms (dt=1,500ms <= 2s)
+  //    MUST NOT pair across disjoint spans!
+  const q3 = buildQuarryFixture();
+  const rReacq = structuredClone(q3.rounds[0]);
+  const forwardSnap = rReacq.snapshots.find((s) => s.tMs === 5000);
+  rReacq.snapshots = [
+    { ...structuredClone(forwardSnap), tMs: 5500, ordinal: 10 },
+    { ...structuredClone(forwardSnap), tMs: 7000, ordinal: 20 }
+  ];
+  rReacq.weaponEvents = [
+    { kind: 'drop', playerId: 'p-awper', teamId: 'team-alpha', itemId: 'operator', tMs: 6000, ordinal: 15, eventId: 'ev-dr', reversed: false },
+    { kind: 'pickup', playerId: 'p-awper', teamId: 'team-alpha', itemId: 'operator', tMs: 7000, ordinal: 18, eventId: 'ev-pk', reversed: false }
+  ];
+  const angReacq = summarizeAngleWindows({
+    rounds: [rReacq],
+    teamId: 'team-alpha',
+    side: 'defender',
+    weaponId: 'operator',
+    weaponScope: 'ever'
+  });
+  const rq0 = angReacq.windows.find((w) => w.bin === '0-20');
+  assert.equal(`${rq0.forward}/${rq0.observable}`, '0/0', 'Samples across disjoint re-acquisition spans must never pair');
+});
+
+test('R2 P1-3: changing series.csv event forces re-ingest with force=false and updates corpusDigest', async () => {
+  const { baseDir, dataDir, cacheDir } = createTempSyntheticStarter({ eventName: 'Game Changers EMEA 2025' });
+  let srv = null;
+  try {
+    const idx1 = loadIndexes(dataDir);
+    const run1 = await ingestSeriesBatch({
+      dataDir,
+      cacheDir,
+      seriesEntries: idx1.seriesList,
+      scope: 'complete',
+      force: false
+    });
+    assert.equal(run1.resumed, 0);
+    const digest1 = loadManifest(cacheDir).corpusDigest;
+    assert.ok(digest1);
+
+    // Unchanged resume hits cache cleanly
+    const runResume = await ingestSeriesBatch({
+      dataDir,
+      cacheDir,
+      seriesEntries: idx1.seriesList,
+      scope: 'complete',
+      force: false
+    });
+    assert.equal(runResume.resumed, 1);
+    assert.equal(loadManifest(cacheDir).corpusDigest, digest1);
+
+    // Mutate ONLY val/series.csv event from GC EMEA -> VCT Pacific (zstd feed untouched!)
+    const seriesCsvPath = path.join(dataDir, 'val', 'series.csv');
+    const updatedCsv = fs.readFileSync(seriesCsvPath, 'utf8').replace('Game Changers EMEA 2025', 'VCT Pacific 2026');
+    fs.writeFileSync(seriesCsvPath, updatedCsv, 'utf8');
+
+    const idx2 = loadIndexes(dataDir);
+    const run2 = await ingestSeriesBatch({
+      dataDir,
+      cacheDir,
+      seriesEntries: idx2.seriesList,
+      scope: 'complete',
+      force: false
+    });
+    assert.equal(run2.resumed, 0, 'Metadata event change must invalidate cached shard even with force=false');
+    assert.equal(run2.processed, 1);
+    assert.equal(run2.scope, 'complete');
+    const digest2 = loadManifest(cacheDir).corpusDigest;
+    assert.notEqual(digest2, digest1, 'corpusDigest must change when series metadata changes');
+
+    srv = createLocalServer({
+      host: '127.0.0.1',
+      port: 0,
+      env: { HALFSTEP_LICENSE_EXPIRES_AT: '2027-01-31T00:00:00Z', HALFSTEP_TERMS_ACK: 'true' },
+      dataDir,
+      cacheDir,
+      nowFn: () => Date.parse('2026-12-20T00:00:00Z')
+    });
+    const { port, nonce } = await srv.listen();
+    const adapter = createLoopbackAdapter({ nonce, baseUrl: `http://127.0.0.1:${port}` });
+    await adapter.init();
+    assert.deepEqual(adapter.initialQuery.leagues, ['VCT Pacific 2026']);
+    assert.equal(adapter.corpusDigest, digest2);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('R2 P2-5: verify-sarif rejects directory URIs and nested docs/engine/ paths while accepting repo-relative .mjs files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-sarif-r2-'));
+  try {
+    // 1. Exact R2 counterexample: docs/engine/, docs/local/, docs/web/ directories -> 0 source files, HOLD, exit 1
+    const dirSarif = {
+      runs: [
+        {
+          tool: { driver: { rules: [{ id: 'active-rule' }] } },
+          invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+          artifacts: [
+            { location: { uri: 'docs/engine/' } },
+            { location: { uri: 'docs/local/' } },
+            { location: { uri: 'docs/web/' } }
+          ],
+          results: []
+        }
+      ]
+    };
+    const dirPath = path.join(tmpDir, 'dirs.sarif.json');
+    fs.writeFileSync(dirPath, JSON.stringify(dirSarif));
+    const dirCli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', dirPath], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8'
+    });
+    assert.equal(dirCli.status, 1);
+    const dirOut = JSON.parse(dirCli.stdout);
+    assert.equal(dirOut.status, 'HOLD');
+    assert.equal(dirOut.scannedArtifactCount, 0);
+    assert.ok(dirOut.failures.includes('zero_scanned_artifacts'));
+    assert.ok(dirOut.failures.includes('missing_expected_scope_engine/'));
+
+    // 2. Nested non-root paths docs/engine/a.mjs -> HOLD
+    const nestedRes = verifySarifObject(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            artifacts: [
+              { location: { uri: 'docs/engine/a.mjs' } },
+              { location: { uri: 'docs/local/b.mjs' } },
+              { location: { uri: 'docs/web/c.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      { requiredScopePrefixes: ['engine/', 'local/', 'web/'] }
+    );
+    assert.equal(nestedRes.status, 'HOLD');
+    assert.ok(nestedRes.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(nestedRes.failures.includes('missing_expected_scope_local/'));
+    assert.ok(nestedRes.failures.includes('missing_expected_scope_web/'));
+
+    // 3. Valid normalized repo-relative .mjs URIs (file:///, ./, backslashes) -> PASS
+    const okPath = path.join(tmpDir, 'ok.sarif.json');
+    fs.writeFileSync(
+      okPath,
+      JSON.stringify({
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            artifacts: [
+              { location: { uri: 'file:///engine/query.mjs' } },
+              { location: { uri: './local/serve.mjs' } },
+              { location: { uri: 'web\\main.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      })
+    );
+    const okCli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', okPath], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8'
+    });
+    assert.equal(okCli.status, 0);
+    const okOut = JSON.parse(okCli.stdout);
+    assert.equal(okOut.status, 'PASS');
+    assert.equal(okOut.scannedArtifactCount, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

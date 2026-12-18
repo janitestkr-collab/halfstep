@@ -9,6 +9,7 @@ import {
   ENGINE_VERSION,
   QUALITY_RULES_VERSION,
   REDUCER_VERSION,
+  canonicalStringify,
   computeCorpusDigest
 } from '../contracts/canonical.mjs';
 import { checkDiskBudget } from './paths.mjs';
@@ -17,6 +18,101 @@ import { TRACKED_WEAPONS, hasWeapon, normalizeWeaponId } from '../engine/possess
 
 export const SHARD_FORMAT_VERSION = 2;
 const MANIFEST_FILENAME = 'manifest.json';
+
+/**
+ * Compute a deterministic SHA-256 digest of all index metadata that affects ingestion
+ * (series event/league, stage, scheduledStart, valid/invalid games & session_valid, teams, rosters).
+ * @param {any} seriesMeta
+ * @returns {string}
+ */
+export function computeSeriesMetadataSha256(seriesMeta) {
+  const allGamesRaw = Array.isArray(seriesMeta?.games) && seriesMeta.games.length > 0
+    ? seriesMeta.games
+    : [...(seriesMeta?.validGames ?? []), ...(seriesMeta?.invalidGames ?? [])];
+
+  const games = allGamesRaw
+    .map((g) => ({
+      gameId: String(g.gameId ?? ''),
+      gameNumber: g.gameNumber ?? 0,
+      session: g.session ?? 1,
+      sessionValid: g.sessionValid ?? null,
+      map: String(g.map ?? ''),
+      patch: String(g.patch ?? ''),
+      finished: g.finished ?? null,
+      winnerTeamId: g.winnerTeamId ?? null,
+      team1Id: String(g.team1Id ?? ''),
+      team1Name: String(g.team1Name ?? ''),
+      team1Side: String(g.team1Side ?? ''),
+      team1Score: g.team1Score ?? 0,
+      team2Id: String(g.team2Id ?? ''),
+      team2Name: String(g.team2Name ?? ''),
+      team2Side: String(g.team2Side ?? ''),
+      team2Score: g.team2Score ?? 0
+    }))
+    .sort((a, b) =>
+      a.session !== b.session
+        ? a.session - b.session
+        : a.gameNumber !== b.gameNumber
+          ? a.gameNumber - b.gameNumber
+          : a.gameId < b.gameId
+            ? -1
+            : a.gameId > b.gameId
+              ? 1
+              : 0
+    );
+
+  const validGameIds = (seriesMeta?.validGames ?? [])
+    .map((g) => `${g.session ?? 1}:${g.gameId ?? ''}`)
+    .sort();
+
+  const teamIds = Array.from(seriesMeta?.teamIds ?? [])
+    .map(String)
+    .sort();
+
+  const teams = (seriesMeta?.teamsMeta ?? [])
+    .map((t) => ({
+      teamId: String(t.teamId ?? ''),
+      name: String(t.name ?? ''),
+      events: Array.isArray(t.events) ? [...t.events].map(String).sort() : []
+    }))
+    .sort((a, b) => (a.teamId < b.teamId ? -1 : a.teamId > b.teamId ? 1 : 0));
+
+  const rosters = (seriesMeta?.rosters ?? [])
+    .map((r) => ({
+      session: r.session ?? 1,
+      gameId: String(r.gameId ?? ''),
+      teamId: String(r.teamId ?? ''),
+      teamName: String(r.teamName ?? ''),
+      side: String(r.side ?? ''),
+      playerId: String(r.playerId ?? ''),
+      playerName: String(r.playerName ?? ''),
+      characterId: String(r.characterId ?? ''),
+      characterName: String(r.characterName ?? ''),
+      participationStatus: String(r.participationStatus ?? '')
+    }))
+    .sort((a, b) => {
+      const ka = `${a.session}:${a.gameId}:${a.teamId}:${a.playerId}`;
+      const kb = `${b.session}:${b.gameId}:${b.teamId}:${b.playerId}`;
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+
+  const payload = {
+    seriesId: String(seriesMeta?.seriesId ?? ''),
+    event: String(seriesMeta?.event ?? ''),
+    stage: String(seriesMeta?.stage ?? ''),
+    scheduledStart: String(seriesMeta?.scheduledStart ?? ''),
+    teamsLabel: String(seriesMeta?.teamsLabel ?? ''),
+    file: String(seriesMeta?.file ?? ''),
+    abilitySupplement: seriesMeta?.abilitySupplement ?? null,
+    teamIds,
+    teams,
+    validGameIds,
+    games,
+    rosters
+  };
+
+  return crypto.createHash('sha256').update(canonicalStringify(payload)).digest('hex');
+}
 
 function extractCompactHolderSamples(round) {
   if (round.holderSamples && (!Array.isArray(round.snapshots) || round.snapshots.length === 0)) {
@@ -279,7 +375,8 @@ export function saveManifest(cacheDir, manifest) {
     inputs: orderedIds.map((id) => ({
       seriesId: id,
       inputSha256: manifest.entries[id].inputSha256,
-      supplementSha256: manifest.entries[id].supplementSha256
+      supplementSha256: manifest.entries[id].supplementSha256,
+      metadataSha256: manifest.entries[id].metadataSha256 ?? null
     }))
   });
   const manifestPath = path.join(cacheDir, MANIFEST_FILENAME);
@@ -297,11 +394,12 @@ export function saveManifest(cacheDir, manifest) {
  * @param {string} inputSha256
  * @param {string | null} supplementSha256
  */
-export function isShardFresh(cacheDir, manifest, seriesId, inputSha256, supplementSha256) {
+export function isShardFresh(cacheDir, manifest, seriesId, inputSha256, supplementSha256, metadataSha256 = null) {
   const entry = manifest.entries[seriesId];
   if (!entry) return false;
   if (entry.inputSha256 !== inputSha256) return false;
   if ((entry.supplementSha256 ?? null) !== (supplementSha256 ?? null)) return false;
+  if (metadataSha256 !== null && (entry.metadataSha256 ?? null) !== metadataSha256) return false;
   const shardPath = path.join(cacheDir, 'shards', `${seriesId}.hstep.zst`);
   if (!fs.existsSync(shardPath)) return false;
   return true;
@@ -350,6 +448,7 @@ export function writeCompactShard(cacheDir, manifest, seriesId, compactPayload, 
     seriesId,
     inputSha256: meta.inputSha256,
     supplementSha256: meta.supplementSha256 ?? null,
+    metadataSha256: meta.metadataSha256 ?? null,
     shardSha256,
     compressedBytes: compressed.length,
     validGames,

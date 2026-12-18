@@ -52,15 +52,34 @@ Serve `dist/` with any static HTTP server (or run the 3-tier Chrome QA harness `
 
 ## Judge Walkthrough: Authorized Local Mode
 
-Judges and authorized participants with their own local starter dataset checkout (`stl-hackathon-2026-grid-starter`, placed **outside** this Git repository) can reproduce real coaching insights locally on loopback:
+Judges and authorized participants with their own local starter dataset checkout (`stl-hackathon-2026-grid-starter`, placed **outside** this Git repository) can reproduce real coaching insights locally on loopback.
+
+Halfstep fails closed by default: it ships **no default consent** and **no assumed license expiry date**. Before running any local command, follow these steps:
+
+1. **Verify authorization and `LICENSE.md`:** Confirm your external starter checkout contains `LICENSE.md` and review its permitted hackathon judging/verification scope and official license end timestamp.
+2. **Export the required local-mode environment variables** (using the real verified UTC end timestamp from your official hackathon/GRID terms — never a placeholder):
+
+```powershell
+# PowerShell (run from repository root)
+$env:STL_DATA_DIR = "D:\path\to\stl-hackathon-2026-grid-starter"
+$env:HALFSTEP_TERMS_ACK = "true"                                  # Set only after personally reading LICENSE.md
+$env:HALFSTEP_LICENSE_EXPIRES_AT = "<verified-ISO-8601-UTC>"      # Strict calendar UTC e.g. YYYY-MM-DDTHH:MM:SSZ
+# Optional: $env:HALFSTEP_PROJECT_PURPOSE = "hackathon-judging"   # hackathon-project | hackathon-judging | local-verification
+# Optional: $env:HALFSTEP_CACHE_DIR = "D:\path\to\halfstep-private-cache"
+```
 
 ```bash
-# Point STL_DATA_DIR to your authorized starter checkout outside this repo
-# PowerShell:
-$env:STL_DATA_DIR = "D:\path\to\stl-hackathon-2026-grid-starter"
-# Bash/zsh:
+# Bash / zsh (run from repository root)
 export STL_DATA_DIR="/path/to/stl-hackathon-2026-grid-starter"
+export HALFSTEP_TERMS_ACK="true"                                  # Set only after personally reading LICENSE.md
+export HALFSTEP_LICENSE_EXPIRES_AT="<verified-ISO-8601-UTC>"      # Strict calendar UTC e.g. YYYY-MM-DDTHH:MM:SSZ
+# Optional: export HALFSTEP_PROJECT_PURPOSE="hackathon-judging"
+# Optional: export HALFSTEP_CACHE_DIR="/path/to/halfstep-private-cache"
+```
 
+3. **Ingest, verify, and launch loopback:**
+
+```bash
 # 1. Ingest the focal squad pilot presets into ../halfstep-private-cache
 npm run pilot
 
@@ -79,7 +98,18 @@ Open the printed `http://127.0.0.1:4173/` URL in your browser:
 - The server injects a per-process cryptographic nonce and strict CSP headers strictly into the loopback response, never into tracked files or `dist/`.
 - Local Quickstart loads the focal defensive Lotus setup view with exact hits, eligible denominator, tracked coverage, supporting rounds, and comparable counterexamples.
 - Switch layers (`Setup Origins`, `Long-Gun Holds`), click any supporting or exception clip to cold-extract its validated round replay from the local compressed feed, or switch squads in **Filters** (with automatic incompatible-filter reset and **Undo**).
-- To verify fail-closed license enforcement, set `HALFSTEP_LICENSE_STATUS=expired` or an expired `HALFSTEP_LICENSE_EXPIRES_AT` timestamp; all local endpoints immediately clear volatile memory and return `403 EXPIRED`.
+- To verify fail-closed license enforcement, set `HALFSTEP_LICENSE_STATUS=expired` or an expired `HALFSTEP_LICENSE_EXPIRES_AT` timestamp; all local endpoints immediately clear volatile memory and return `403 EXPIRED`, and the browser purges views, replays, filters, timeline playback, accessibility announcements, and the print brief.
+
+### Local-Mode License & Startup Error Remedies
+
+| Error Code / Reason | Cause | Action |
+| --- | --- | --- |
+| `EXPIRED` (`terms_unacknowledged` / `terms_ack_unknown`) | `HALFSTEP_TERMS_ACK` is missing, `false`, or unrecognized (and no valid cache receipt acknowledges terms). | Read `$STL_DATA_DIR/LICENSE.md` and explicitly set `HALFSTEP_TERMS_ACK=true` only if authorized under those terms. |
+| `EXPIRED` (`expiry_unknown` / `expiry_unparseable` / `expiry_invalid_calendar_date`) | `HALFSTEP_LICENSE_EXPIRES_AT` is missing, malformed, lacks UTC/offset timezone, or is not a real calendar date (e.g. Feb 30). | Set `HALFSTEP_LICENSE_EXPIRES_AT` to your verified official license end timestamp in strict ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`). |
+| `EXPIRED` (`license_expired` / `license_status_*`) | Current UTC clock is at/past the earliest verified deadline (environment or cache receipt), or `HALFSTEP_LICENSE_STATUS` is not `active`. | Stop all local data access and delete local cache shards and derived copies as required by `LICENSE.md`. |
+| `EXPIRED` (`receipt_revoked` / `corrupt_license_receipt`) | `<HALFSTEP_CACHE_DIR>/license-receipt.json` is revoked, inactive, or unreadable. Enforced identically across `local/cli.mjs`, `local/serve.mjs`, `tools/verify-pilot.mjs`, and `tools/verify-corpus.mjs`. | Do not override. Confirm authorization status; if license was revoked, delete all local cache copies per `LICENSE.md`. |
+| `EXPIRED` (`starter_license_missing`) | `LICENSE.md` was not found inside `STL_DATA_DIR`. | Point `STL_DATA_DIR` to the root of your external starter dataset checkout containing `LICENSE.md`. |
+| `OUT_OF_SCOPE` (`disallowed_purpose_*`) | `HALFSTEP_PROJECT_PURPOSE` is outside permitted hackathon scope. | Use one of `hackathon-project`, `hackathon-judging`, or `local-verification`. |
 
 ---
 
