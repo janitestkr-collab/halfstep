@@ -6,9 +6,20 @@
  * - World-space hit testing for every clickable hotspot mark.
  */
 
-import { CELL_SIZE_CM } from '../fiction/avenues.mjs';
+import {
+  CELL_SIZE_CM,
+  getMapObstacleRects,
+  segmentIntersectsRectCm,
+  clipRayAgainstRectsCm,
+} from '../fiction/avenues.mjs';
 import { drawFictionBase, drawEmpiricalFootprint } from './footprint.mjs';
-import { indexRoundSamples, samplePlayerAt, formatElapsedMs } from './cursor.mjs';
+import {
+  indexRoundSamples,
+  samplePlayerAt,
+  formatElapsedMs,
+  MAX_INTERP_GAP_MS,
+  MAX_INTERP_SPEED_MPS,
+} from './cursor.mjs';
 
 const NON_DIRECTIONAL_OR_REMOTE_ABILITIES = new Set([
   'dark-cover',
@@ -194,18 +205,262 @@ function drawActorTriangle(ctx, x, y, angleRad, { fill = '#1D1D1F', stroke = '#1
   ctx.restore();
 }
 
+function boxesOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function collectMapAvoidBoxes(ctx, mapDef, camera) {
+  const labelBoxes = [];
+  const obstacleBoxes = [];
+  if (!mapDef) return { labelBoxes, obstacleBoxes };
+
+  ctx.save();
+  for (const label of mapDef.labels ?? []) {
+    const pt = camera.worldToScreen(label.x, label.y);
+    ctx.font = label.role === 'title'
+      ? '600 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif'
+      : '500 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif';
+    const textW = ctx.measureText(label.text).width;
+    const padX = 8;
+    const padY = 6;
+    labelBoxes.push({
+      x: pt.x - textW / 2 - padX,
+      y: pt.y - 8 - padY,
+      w: textW + padX * 2,
+      h: 16 + padY * 2,
+    });
+  }
+  ctx.restore();
+
+  for (const rect of getMapObstacleRects(mapDef)) {
+    const tl = camera.worldToScreen(rect.minX, rect.maxY);
+    const br = camera.worldToScreen(rect.maxX, rect.minY);
+    obstacleBoxes.push({
+      x: tl.x - 4,
+      y: tl.y - 4,
+      w: br.x - tl.x + 8,
+      h: br.y - tl.y + 8,
+    });
+  }
+  return { labelBoxes, obstacleBoxes };
+}
+
+function pointInPolygon(x, y, poly) {
+  if (poly.length < 3) return true;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function chooseCleanBox(anchorX, anchorY, w, h, {
+  occupiedBoxes = [],
+  obstacleBoxes = [],
+  outerShellScreen = null,
+  canvasW = 1000,
+  canvasH = 700,
+  offset = 14,
+  requireClear = false,
+} = {}) {
+  const candidates = [
+    { x: anchorX + offset, y: anchorY - h / 2 },
+    { x: anchorX + offset * 0.75, y: anchorY - h - 8 },
+    { x: anchorX + offset * 0.75, y: anchorY + 8 },
+    { x: anchorX - w / 2, y: anchorY - h - offset * 0.75 },
+    { x: anchorX - w / 2, y: anchorY + offset * 0.75 },
+    { x: anchorX - offset - w, y: anchorY - h / 2 },
+    { x: anchorX - offset * 0.75 - w, y: anchorY - h - 8 },
+    { x: anchorX - offset * 0.75 - w, y: anchorY + 8 },
+  ];
+  let best = null;
+  let bestScore = Infinity;
+  for (const cand of candidates) {
+    const box = { x: cand.x, y: cand.y, w, h };
+    const outOfBounds = box.x < 8 || box.y < 8 || box.x + box.w > canvasW - 8 || box.y + box.h > canvasH - 8;
+    let score = outOfBounds ? 1000 : 0;
+    for (const occ of occupiedBoxes) {
+      if (boxesOverlap(box, occ)) score += 100;
+    }
+    if (outerShellScreen) {
+      const leftIn = pointInPolygon(box.x + 2, box.y + box.h / 2, outerShellScreen);
+      const rightIn = pointInPolygon(box.x + box.w - 2, box.y + box.h / 2, outerShellScreen);
+      if (!leftIn || !rightIn) score += 30;
+    }
+    for (const obs of obstacleBoxes) {
+      if (boxesOverlap(box, obs)) score += 10;
+    }
+    if (score === 0) return box;
+    if (score < bestScore) {
+      bestScore = score;
+      best = box;
+    }
+  }
+  if (requireClear && bestScore >= 100) return null;
+  return best;
+}
+
+function isContinuousSegment(prevSample, nextSample, obstacleRects) {
+  if (prevSample.alive === false || nextSample.alive === false) return false;
+  const dtMs = nextSample.ms - prevSample.ms;
+  if (dtMs <= 0 || dtMs > MAX_INTERP_GAP_MS) return false;
+  const distM = Math.hypot(nextSample.xy[0] - prevSample.xy[0], nextSample.xy[1] - prevSample.xy[1]) / 1000;
+  if (distM / (dtMs / 1000) > MAX_INTERP_SPEED_MPS) return false;
+  if (obstacleRects.length > 0) {
+    const x1 = prevSample.xy[0] / 10;
+    const y1 = prevSample.xy[1] / 10;
+    const x2 = nextSample.xy[0] / 10;
+    const y2 = nextSample.xy[1] / 10;
+    for (const rect of obstacleRects) {
+      if (segmentIntersectsRectCm(x1, y1, x2, y2, rect, 0)) return false;
+    }
+  }
+  return true;
+}
+
+function drawTrailExitBreak(ctx, exitPt, dirPx, camera, obstacleRects, ghost) {
+  const ringR = ghost ? 3.2 : 3.8;
+  if (dirPx) {
+    const stubStartX = exitPt.x + dirPx.x * (ringR + 0.8);
+    const stubStartY = exitPt.y + dirPx.y * (ringR + 0.8);
+    const fullEndX = stubStartX + dirPx.x * 14;
+    const fullEndY = stubStartY + dirPx.y * 14;
+    const wStart = camera.screenToWorld(stubStartX, stubStartY);
+    const wEnd = camera.screenToWorld(fullEndX, fullEndY);
+    const clipT = clipRayAgainstRectsCm(
+      wStart.x,
+      wStart.y,
+      wEnd.x - wStart.x,
+      wEnd.y - wStart.y,
+      obstacleRects,
+      30
+    );
+    if (clipT > 0.15) {
+      const endX = stubStartX + (fullEndX - stubStartX) * clipT;
+      const endY = stubStartY + (fullEndY - stubStartY) * clipT;
+      const grad = ctx.createLinearGradient(stubStartX, stubStartY, endX, endY);
+      grad.addColorStop(0, ghost ? 'rgba(174, 174, 178, 0.75)' : 'rgba(110, 110, 115, 0.8)');
+      grad.addColorStop(1, 'rgba(110, 110, 115, 0)');
+      ctx.save();
+      ctx.setLineDash([3, 2.5]);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = ghost ? 1.15 : 1.35;
+      ctx.beginPath();
+      ctx.moveTo(stubStartX, stubStartY);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(exitPt.x, exitPt.y, ringR, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = ghost ? '#AEAEB2' : '#6E6E73';
+  ctx.lineWidth = ghost ? 1.25 : 1.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawTrailReentryMark(ctx, entryPt, ghost) {
+  const ringR = ghost ? 3.5 : 4.2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(entryPt.x, entryPt.y, ringR, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = ghost ? '#AEAEB2' : '#515154';
+  ctx.lineWidth = ghost ? 1.25 : 1.6;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(entryPt.x, entryPt.y, 1.3, 0, Math.PI * 2);
+  ctx.fillStyle = ghost ? '#AEAEB2' : '#515154';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawGapMicroBadge(ctx, anchorPt, { occupiedBoxes, obstacleBoxes, outerShellScreen, canvasW, canvasH }) {
+  ctx.save();
+  ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif';
+  const text = 'gap';
+  const padX = 5;
+  const h = 17;
+  const w = ctx.measureText(text).width + padX * 2;
+  const box = chooseCleanBox(anchorPt.x, anchorPt.y, w, h, {
+    occupiedBoxes,
+    obstacleBoxes,
+    outerShellScreen,
+    canvasW,
+    canvasH,
+    offset: 10,
+    requireClear: true,
+  });
+  if (!box) {
+    ctx.restore();
+    return;
+  }
+  occupiedBoxes.push({ x: box.x - 3, y: box.y - 3, w: box.w + 6, h: box.h + 6 });
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.strokeStyle = '#D2D2D7';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.roundRect(box.x, box.y, box.w, box.h, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#6E6E73';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, box.x + padX, box.y + h / 2 + 0.5);
+  ctx.restore();
+}
+
 /**
  * Draw a floating architectural callout pill (e.g. "+12.4 s").
  */
-function drawCalloutPill(ctx, x, y, text, { accent = false } = {}) {
+function drawCalloutPill(ctx, x, y, text, opts = {}) {
+  const {
+    accent = false,
+    occupiedBoxes = null,
+    obstacleBoxes = null,
+    outerShellScreen = null,
+    canvasW = 1000,
+    canvasH = 700,
+    offset = 16,
+  } = opts;
   ctx.save();
   ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif';
   const padX = 8;
   const h = 24;
   const textW = ctx.measureText(text).width;
   const w = textW + padX * 2;
-  const bx = x;
-  const by = y - h / 2;
+  let bx = x;
+  let by = y - h / 2;
+
+  if (occupiedBoxes) {
+    const placed = chooseCleanBox(x, y, w, h, {
+      occupiedBoxes,
+      obstacleBoxes: obstacleBoxes ?? [],
+      outerShellScreen,
+      canvasW,
+      canvasH,
+      offset,
+    });
+    if (placed) {
+      bx = placed.x;
+      by = placed.y;
+      occupiedBoxes.push({ x: bx - 4, y: by - 4, w: w + 8, h: h + 8 });
+    }
+  }
 
   ctx.fillStyle = accent ? '#0066CC' : '#FFFFFF';
   ctx.strokeStyle = accent ? '#0066CC' : '#D2D2D7';
@@ -218,7 +473,7 @@ function drawCalloutPill(ctx, x, y, text, { accent = false } = {}) {
   ctx.fillStyle = accent ? '#FFFFFF' : '#1D1D1F';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, bx + padX, y + 0.5);
+  ctx.fillText(text, bx + padX, by + h / 2 + 0.5);
   ctx.restore();
 }
 
@@ -436,86 +691,80 @@ export function createCadCanvas(canvasEl, camera) {
   }
 
   /**
-   * Draw focal defender trajectory trail with explicit hollow "gap" breaks and blue contested segment.
+   * Draw focal defender trajectory trail with architectural open trail breaks (never wall-piercing chords).
    */
-  function drawActorTrajectory(samples, tMs, { accentContested = true, ghost = false } = {}) {
-    if (!samples || samples.length === 0) return;
+  function drawActorTrajectory(samples, tMs, { accentContested = true, ghost = false, obstacleRects = [] } = {}) {
+    if (!samples || samples.length === 0) return [];
 
-    // Collect visible chronological segments up to tMs
-    let prevPt = null;
-    let prevSample = null;
-    let gapMid = null;
+    let lastValid = null;
+    let lastValidPt = null;
+    let lastDirPx = null;
+    let sawExplicitGap = false;
+    const breaks = [];
 
     for (const s of samples) {
       if (s.ms > tMs) break;
       if (s.gap || !s.xy) {
-        prevPt = null;
-        prevSample = s;
+        if (lastValid && lastValid.ms >= 0) {
+          sawExplicitGap = true;
+        }
         continue;
       }
+      if (s.ms < 0) continue;
+
       const pt = camera.mmToScreen(s.xy);
-      if (prevSample && !prevSample.gap && prevPt && prevSample.ms >= 0) {
-        const dt = s.ms - prevSample.ms;
-        if (dt > 2000) {
-          // Draw dashed hollow gap connector + mark midpoint for explicit "gap" label
-          ctx.save();
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = ghost ? '#AEAEB2' : '#8E8E93';
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          ctx.moveTo(prevPt.x, prevPt.y);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
-          ctx.restore();
-          gapMid = { x: (prevPt.x + pt.x) / 2, y: (prevPt.y + pt.y) / 2 };
-        } else {
+      if (lastValid && lastValidPt) {
+        if (!sawExplicitGap && isContinuousSegment(lastValid, s, obstacleRects)) {
           const isContested = accentContested && !ghost && s.ms >= 10000 && s.ms <= 16000;
           ctx.save();
           if (ghost) ctx.setLineDash([4, 4]);
           ctx.strokeStyle = ghost ? '#8E8E93' : (isContested ? '#0066CC' : '#3A3A3C');
           ctx.lineWidth = isContested ? 2.4 : 1.6;
           ctx.beginPath();
-          ctx.moveTo(prevPt.x, prevPt.y);
+          ctx.moveTo(lastValidPt.x, lastValidPt.y);
           ctx.lineTo(pt.x, pt.y);
           ctx.stroke();
           ctx.restore();
-        }
-      } else if (prevSample && prevSample.gap) {
-        // Re-emerged after an explicit gap record; find last valid sample before the gap
-        const prevValid = [...samples].reverse().find((x) => x.ms < prevSample.ms && !x.gap && x.xy && x.ms >= 0);
-        if (prevValid) {
-          const p0 = camera.mmToScreen(prevValid.xy);
-          ctx.save();
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = ghost ? '#AEAEB2' : '#8E8E93';
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
-          ctx.restore();
-          gapMid = { x: (p0.x + pt.x) / 2, y: (p0.y + pt.y) / 2 };
+
+          const segDx = pt.x - lastValidPt.x;
+          const segDy = pt.y - lastValidPt.y;
+          const segLen = Math.hypot(segDx, segDy);
+          if (segLen >= 1.5) {
+            lastDirPx = { x: segDx / segLen, y: segDy / segLen };
+          }
+        } else {
+          // Telemetry gap (>2s, >9 m/s, explicit gap, or obstacle): open break, NEVER a straight chord!
+          breaks.push({
+            exitPt: lastValidPt,
+            exitDirPx: lastDirPx,
+            entryPt: pt,
+          });
+          lastDirPx = null;
         }
       }
-      prevPt = pt;
-      prevSample = s;
+      lastValid = s;
+      lastValidPt = pt;
+      sawExplicitGap = false;
     }
 
-    if (gapMid && !ghost) {
-      ctx.save();
-      ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = '#515154';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('gap', gapMid.x + 8, gapMid.y);
-      ctx.restore();
+    for (const brk of breaks) {
+      drawTrailExitBreak(ctx, brk.exitPt, brk.exitDirPx, camera, obstacleRects, ghost);
+      drawTrailReentryMark(ctx, brk.entryPt, ghost);
     }
+
+    const openGapAfterLast = lastValid && lastValidPt
+      && (sawExplicitGap || (tMs - lastValid.ms > MAX_INTERP_GAP_MS));
+    if (openGapAfterLast) {
+      drawTrailExitBreak(ctx, lastValidPt, lastDirPx, camera, obstacleRects, ghost);
+    }
+
+    return breaks;
   }
 
   /**
    * Draw View B (Forward Holds / Synced Replay + Ghost Compare).
    */
-  function drawReplayOverlay(state, tMs) {
+  function drawReplayOverlay(state, mapDef, tMs) {
     const mainRound = state.activeReplay?.round;
     if (!mainRound) return;
     const indexedMain = getIndexed(mainRound, cachedIndexedMain);
@@ -523,10 +772,25 @@ export function createCadCanvas(canvasEl, camera) {
     const activeWeapon = state.query.weapons[0] || defaultWeapon;
     const primarySpan = mainRound.spans.find((s) => s.weapon === activeWeapon) ?? mainRound.spans[0];
     const focalPlayerId = primarySpan?.player ?? mainRound.casts[0]?.ref?.subject ?? mainRound.actors[0]?.id;
+    const obstacleRects = state.mode === 'fiction' ? getMapObstacleRects(mapDef) : [];
+    const { labelBoxes, obstacleBoxes } = state.mode === 'fiction'
+      ? collectMapAvoidBoxes(ctx, mapDef, camera)
+      : { labelBoxes: [], obstacleBoxes: [] };
+    const outerShellScreen = state.mode === 'fiction' && Array.isArray(mapDef?.outerShell)
+      ? mapDef.outerShell.map((pt) => {
+          const sp = camera.worldToScreen(pt[0], pt[1]);
+          return [sp.x, sp.y];
+        })
+      : null;
+    const occupiedBoxes = [...labelBoxes];
 
-    // 1) Draw focal defender trail + observed contested segment in #0066CC
+    // 1) Draw focal defender trail with clean open breaks + observed contested segment in #0066CC
     const focalSamples = indexedMain.byPlayer.get(focalPlayerId) ?? [];
-    drawActorTrajectory(focalSamples, tMs, { accentContested: true, ghost: false });
+    const focalBreaks = drawActorTrajectory(focalSamples, tMs, {
+      accentContested: true,
+      ghost: false,
+      obstacleRects,
+    });
 
     // 2) Draw non-focal actors subtly (only when observed, never leaking future)
     for (const actor of mainRound.actors) {
@@ -584,16 +848,21 @@ export function createCadCanvas(canvasEl, camera) {
       const compSamples = indexedComp.byPlayer.get(compPlayer) ?? [];
 
       if (tMs <= compRound.end) {
-        drawActorTrajectory(compSamples, tMs, { accentContested: false, ghost: true });
+        drawActorTrajectory(compSamples, tMs, {
+          accentContested: false,
+          ghost: true,
+          obstacleRects,
+        });
         const ghostPose = samplePlayerAt(compSamples, tMs, { observedOnly: state.observedOnly });
         if (ghostPose.xy) {
           const gp = camera.mmToScreen(ghostPose.xy);
           drawActorTriangle(ctx, gp.x, gp.y, -Math.PI / 2, { stroke: '#6E6E73', hollow: true, size: 10 });
+          occupiedBoxes.push({ x: gp.x - 12, y: gp.y - 12, w: 24, h: 24 });
         }
       }
     }
 
-    // 5) Draw focal defender cut graphite triangle + live timestamp pill
+    // 5) Draw focal defender cut graphite triangle + collision-free live timestamp pill
     const focalPose = samplePlayerAt(focalSamples, tMs, { observedOnly: state.observedOnly });
     if (focalPose.xy) {
       const fp = camera.mmToScreen(focalPose.xy);
@@ -603,7 +872,15 @@ export function createCadCanvas(canvasEl, camera) {
         hollow: focalPose.status === 'hollow',
         size: 10,
       });
-      drawCalloutPill(ctx, fp.x + 16, fp.y, formatElapsedMs(tMs));
+      occupiedBoxes.push({ x: fp.x - 12, y: fp.y - 12, w: 24, h: 24 });
+      drawCalloutPill(ctx, fp.x, fp.y, formatElapsedMs(tMs), {
+        occupiedBoxes,
+        obstacleBoxes,
+        outerShellScreen,
+        canvasW: cssWidth,
+        canvasH: cssHeight,
+        offset: 16,
+      });
 
       // Register hotspot so clicking actor focuses it
       const holdMark = state.view?.marks.find((m) => m.kind === 'forward');
@@ -611,12 +888,32 @@ export function createCadCanvas(canvasEl, camera) {
         paintedHotspots.push({ key: holdMark.key, x: fp.x, y: fp.y, radius: 22, mark: holdMark });
       }
     } else if (focalPose.status === 'gap') {
-      // Explicitly show gap indicator at last known screen position
+      // Explicitly show gap indicator at last known screen position without colliding with labels/obstacles
       const lastKnown = [...focalSamples].reverse().find((s) => s.ms <= tMs && s.xy && !s.gap);
       if (lastKnown) {
         const lp = camera.mmToScreen(lastKnown.xy);
-        drawCalloutPill(ctx, lp.x + 14, lp.y, `gap (${formatElapsedMs(tMs)})`);
+        occupiedBoxes.push({ x: lp.x - 10, y: lp.y - 10, w: 20, h: 20 });
+        drawCalloutPill(ctx, lp.x, lp.y, `gap (${formatElapsedMs(tMs)})`, {
+          occupiedBoxes,
+          obstacleBoxes,
+          outerShellScreen,
+          canvasW: cssWidth,
+          canvasH: cssHeight,
+          offset: 14,
+        });
       }
+    }
+
+    // 6) Place subtle "gap" micro-badge near the latest completed break exit when not already showing a live gap pill
+    if (focalPose.status !== 'gap' && focalBreaks.length > 0) {
+      const latestBreak = focalBreaks[focalBreaks.length - 1];
+      drawGapMicroBadge(ctx, latestBreak.exitPt, {
+        occupiedBoxes,
+        obstacleBoxes,
+        outerShellScreen,
+        canvasW: cssWidth,
+        canvasH: cssHeight,
+      });
     }
   }
 
@@ -679,7 +976,7 @@ export function createCadCanvas(canvasEl, camera) {
     } else if (state.query.layer === 'estimate') {
       drawEstimateOverlay(state);
     } else {
-      drawReplayOverlay(state, tMs);
+      drawReplayOverlay(state, mapDef, tMs);
     }
 
     return performance.now() - t0;

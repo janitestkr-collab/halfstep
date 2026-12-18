@@ -177,8 +177,8 @@ function buildQuarryRound(roundIndex, rand) {
     p_kade: [2100, 6600],
     p_soren: [2200, 7400],
     p_mira: [7400, 7400],
-    p_tomas: [8600, 7200],
-    p_lin: [8800, 6200],
+    p_tomas: [8600, 7650],
+    p_lin: [8800, 6000],
   };
   // Attacker barrier positions in South/West so centroid A ~= (3800, 1500) cm
   const atkStartsCm = [
@@ -257,8 +257,8 @@ function buildQuarryRound(roundIndex, rand) {
     : roundIndex === 15
       ? [8400, 6400] // A Site exception (canonical exception pair for Round 1!)
       : roundIndex % 2 === 0
-        ? [8400 + roundHalfAway((rand() - 0.5) * 320), 6400 + roundHalfAway((rand() - 0.5) * 320)]
-        : [8350 + roundHalfAway((rand() - 0.5) * 300), 2750 + roundHalfAway((rand() - 0.5) * 300)];
+        ? [8100 + roundHalfAway((rand() - 0.5) * 320), 6150 + roundHalfAway((rand() - 0.5) * 300)]
+        : [7950 + roundHalfAway((rand() - 0.5) * 300), 2850 + roundHalfAway((rand() - 0.5) * 300)];
 
   // Consistent southward aim vector down West Cut (slight deterministic angular spread for open fan)
   const angleRad = isWestSetup
@@ -453,7 +453,7 @@ function buildQuarryRound(roundIndex, rand) {
   };
 
   // Kade moves from West Cut setup back to Central/Site anchor after barrier
-  pushPair('p_kade', 2500, 3700, isWestSetup ? 2100 : 8300, isWestSetup ? 5600 : 6500);
+  pushPair('p_kade', 2500, 3700, isWestSetup ? 2100 : 8100, isWestSetup ? 5600 : 6300);
   pushPair('p_kade', 11400, 12400, isWestSetup ? 2300 : 8100, isWestSetup ? 6200 : 6200);
   pushPair('p_kade', 24000, 25200, 5600, 5600);
 
@@ -463,43 +463,44 @@ function buildQuarryRound(roundIndex, rand) {
   pushPair('p_tomas', 4500, 5500, 7800, 6600);
   pushPair('p_tomas', 11800, 12800, 7200, 5900);
 
-  // Attacker entry progression down West Cut and Mid
+  // Attacker entry progression down West Cut and open Mid-East lanes (>=150 cm from every block)
   atkTeam.roster.forEach((member, idx) => {
-    const laneX = idx < 2 ? 1950 + idx * 140 : 4400 + idx * 240;
-    const laneY1 = idx < 2 ? 2500 : 2400;
-    const laneY2 = idx < 2 ? 3250 : 3500;
+    const laneX = idx < 2 ? 1950 + idx * 140 : 5450 + (idx - 2) * 350;
+    const laneY1 = idx < 2 ? 2500 : 2350;
+    const laneY2 = idx < 2 ? 3250 : 3350;
+    const lateX = idx < 2 ? laneX + 150 : 6250 + (idx - 2) * 260;
+    const lateY = idx < 2 ? laneY2 + 900 : 4050;
     pushPair(member.id, 3800, 4800, laneX, laneY1, 15, 35);
     pushPair(member.id, 11400, 12400, laneX, laneY2, 10, 30);
-    pushPair(member.id, 24000, 25000, laneX + 300, laneY2 + 900, 15, 25);
+    pushPair(member.id, 24000, 25000, lateX, lateY, 15, 25);
   });
 
   // Opening long-rifle holder exact §5.2 positions
   // Forward in West Cut: (1950, 3400) cm => f(x) ~= +38 m (>= +3 m)
   // Deep in upper West Cut / North Fork: (2150, 7100) cm => f(x) ~= -9.5 m (<= -3 m)
-  // Deep on A Site / North: (6600, 7400) cm => f(x) ~= -61 m (<= -3 m)
+  // Deep on North-East / A Link: (7350, 7550) cm => f(x) ~= -53 m (<= -3 m)
   if (hasOpeningLongRifle) {
     const holder = longRifleHolderId;
 
-    // Early post-barrier transition at 2.8s..5.6s staying inside open corridors
-    samples.push({
-      ms: 2800,
-      ordinal: ordinal++,
-      player: holder,
-      xy: cmToMm(isBin1Forward ? 2120 : 5400, isBin1Forward ? 5600 : 7750),
-      alive: true,
-      gap: false,
-    });
-    samples.push({
-      ms: 5600,
-      ordinal: ordinal++,
-      player: holder,
-      xy: cmToMm(isBin1Forward ? 2020 : 2300, isBin1Forward ? 4450 : 7550),
-      alive: true,
-      gap: false,
-    });
+    // Early post-barrier continuous walkable corridor progression at 1.8s..5.4s (<=2s, <=9 m/s, >1m per step)
+    const earlyWaypoints = isBin1Forward
+      ? [[1800, 2160, 6450], [3600, 2110, 5480], [5400, 2020, 4480]]
+      : holder === 'p_lin'
+        ? [[1800, 7750, 6050], [3600, 7450, 7550], [5400, 6150, 7750]]
+        : [[1800, 2250, 7650], [3600, 3100, 7650], [5400, 2300, 7550]];
+    for (const [tMs, wx, wy] of earlyWaypoints) {
+      samples.push({
+        ms: tMs,
+        ordinal: ordinal++,
+        player: holder,
+        xy: cmToMm(wx, wy),
+        alive: true,
+        gap: false,
+      });
+    }
 
-    // Explicit telemetry gap between 5.6s and 11.4s (5.8s > 2s)
-    // Marked cleanly with a gap record at 8500ms so timeline & canvas render the hollow "gap" break!
+    // Explicit telemetry gap between 5.4s and 11.4s (6.0s > 2s)
+    // Marked cleanly with a gap record at 8500ms so timeline & canvas render the open trail break!
     samples.push({
       ms: 8500,
       ordinal: ordinal++,
@@ -528,7 +529,7 @@ function buildQuarryRound(roundIndex, rand) {
     // Bin 2 (20-40s): stable pair at 24400 ms and 25400 ms
     const b2Pos = isBin2Forward
       ? [1980, 3450] // Round 9 rotates forward in 20-40s!
-      : [6350, 7350]; // All other 9 rounds hold deep in 20-40s
+      : [7350, 7550]; // All other 9 rounds hold deep in open North-East corridor (470+ cm clear of baffle)
     pushPair(holder, 24400, 25400, b2Pos[0], b2Pos[1], 20, -10);
 
     // Bin 3 (40s+): only observable for rounds 1..8 (rounds 9 & 10 ended at ~37s)
@@ -592,7 +593,7 @@ function buildQuarryRound(roundIndex, rand) {
     }
   } else {
     // Rounds 14..20 standard rifle rounds
-    pushPair('p_soren', 11200, 12400, 4800, 5400, 20, -15);
+    pushPair('p_soren', 11200, 12400, 4450, 5450, 20, -15);
     pushPair('p_lin', 11400, 12400, 8100, 6300, 15, -10);
   }
 
@@ -706,19 +707,19 @@ function buildSecondaryRounds(rand) {
       const samples = [];
       let ord = 1;
       defTeam.roster.forEach((m, idx) => {
-        samples.push({ ms: 0, ordinal: ord++, player: m.id, xy: cmToMm(6400 + idx * 350, 7400), alive: true, gap: false });
+        samples.push({ ms: 0, ordinal: ord++, player: m.id, xy: cmToMm(6400 + idx * 350, 7650), alive: true, gap: false });
       });
       atkTeam.roster.forEach((m, idx) => {
         samples.push({ ms: 0, ordinal: ord++, player: m.id, xy: cmToMm(2800 + idx * 450, 1500), alive: true, gap: false });
       });
       if (i <= 3) {
         const forward = i <= 2;
-        const px = forward ? spec.laneCm[0] : 6400;
-        const py = forward ? 3400 : 7300;
+        const px = forward ? spec.laneCm[0] : 7350;
+        const py = forward ? 3400 : 7600;
         samples.push({ ms: 11200, ordinal: ord++, player: duelist.id, xy: cmToMm(px, py), alive: true, gap: false });
         samples.push({ ms: 12200, ordinal: ord++, player: duelist.id, xy: cmToMm(px + 20, py - 15), alive: true, gap: false });
-        samples.push({ ms: 24200, ordinal: ord++, player: duelist.id, xy: cmToMm(6600, 7200), alive: true, gap: false });
-        samples.push({ ms: 25200, ordinal: ord++, player: duelist.id, xy: cmToMm(6620, 7180), alive: true, gap: false });
+        samples.push({ ms: 24200, ordinal: ord++, player: duelist.id, xy: cmToMm(7350, 7600), alive: true, gap: false });
+        samples.push({ ms: 25200, ordinal: ord++, player: duelist.id, xy: cmToMm(7370, 7580), alive: true, gap: false });
       }
       extras.push({
         key,

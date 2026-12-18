@@ -269,3 +269,89 @@ export const FICTION_MAPS = Object.freeze({
 export function getFictionMap(mapId) {
   return FICTION_MAPS[mapId] ?? QUARRY_MAP;
 }
+
+/**
+ * Extract axis-aligned bounding boxes (in cm) for every interior obstacle polygon on a map.
+ */
+export function getMapObstacleRects(mapDef) {
+  const blocks = mapDef?.interiorBlocks;
+  if (!Array.isArray(blocks) || blocks.length === 0) return [];
+  return blocks.map((poly) => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of poly) {
+      if (pt[0] < minX) minX = pt[0];
+      if (pt[0] > maxX) maxX = pt[0];
+      if (pt[1] < minY) minY = pt[1];
+      if (pt[1] > maxY) maxY = pt[1];
+    }
+    return { minX, maxX, minY, maxY };
+  });
+}
+
+/**
+ * Signed Euclidean clearance (in cm) from point (xCm, yCm) to an axis-aligned obstacle rect.
+ * Positive outside, 0 on boundary, negative inside.
+ */
+export function pointRectClearanceCm(xCm, yCm, rect) {
+  const dx = Math.max(rect.minX - xCm, 0, xCm - rect.maxX);
+  const dy = Math.max(rect.minY - yCm, 0, yCm - rect.maxY);
+  if (dx === 0 && dy === 0) {
+    return -Math.min(xCm - rect.minX, rect.maxX - xCm, yCm - rect.minY, rect.maxY - yCm);
+  }
+  return Math.hypot(dx, dy);
+}
+
+function segmentRectInterval(x1, y1, dx, dy, rect, padCm) {
+  const minX = rect.minX - padCm;
+  const maxX = rect.maxX + padCm;
+  const minY = rect.minY - padCm;
+  const maxY = rect.maxY + padCm;
+  let t0 = 0;
+  let t1 = 1;
+  const checks = [
+    [-dx, x1 - minX],
+    [dx, maxX - x1],
+    [-dy, y1 - minY],
+    [dy, maxY - y1],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return null;
+    } else {
+      const t = q / p;
+      if (p < 0) {
+        if (t > t1) return null;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return null;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return t0 <= t1 ? [t0, t1] : null;
+}
+
+/**
+ * Returns true if the closed segment (x1,y1)->(x2,y2) intersects the obstacle rect (optionally padded).
+ */
+export function segmentIntersectsRectCm(x1, y1, x2, y2, rect, padCm = 0) {
+  return segmentRectInterval(x1, y1, x2 - x1, y2 - y1, rect, padCm) !== null;
+}
+
+/**
+ * Compute maximum fraction t in [0, 1] along ray (x1,y1)+t*(dx,dy) before entering any padded obstacle rect.
+ */
+export function clipRayAgainstRectsCm(x1, y1, dx, dy, rects, padCm = 20) {
+  if (!Array.isArray(rects) || rects.length === 0) return 1;
+  let bestT = 1;
+  for (const rect of rects) {
+    const hit = segmentRectInterval(x1, y1, dx, dy, rect, padCm);
+    if (hit && hit[0] < bestT) {
+      bestT = hit[0];
+    }
+  }
+  return Math.max(0, bestT);
+}

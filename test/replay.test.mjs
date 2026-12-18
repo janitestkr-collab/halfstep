@@ -11,6 +11,15 @@ import {
 import { createCompareController } from '../web/compare.mjs';
 import { createWorkbenchState } from '../web/state.mjs';
 import { createFictionAdapter } from '../web/adapters/fiction.mjs';
+import { createFictionCorpus } from '../fiction/create.mjs';
+import {
+  QUARRY_MAP,
+  getMapObstacleRects,
+  pointRectClearanceCm,
+  segmentIntersectsRectCm,
+  clipRayAgainstRectsCm,
+} from '../fiction/avenues.mjs';
+import { MAX_INTERP_GAP_MS, MAX_INTERP_SPEED_MPS } from '../web/cursor.mjs';
 
 test('Camera world<->screen transform round-trips within <= 1e-6 m at corners, center, negative Y, and zoom', () => {
   const bounds = { min: { x: -4850, y: -11100 }, max: { x: 7550, y: 2200 } };
@@ -154,4 +163,61 @@ test('Workbench state guards against stale out-of-order responses and supports U
   await store.resetAll();
   assert.deepEqual(store.state.query.patches, []);
   assert.equal(store.state.query.map, 'quarry');
+});
+
+test('Quarry synthetic samples keep >=100 cm obstacle clearance and continuous segments never cross obstacles', () => {
+  const corpus = createFictionCorpus(2627);
+  const quarryRounds = corpus.rounds.filter((r) => r.map === 'quarry');
+  assert.ok(quarryRounds.length >= 20);
+
+  const obstacleRects = getMapObstacleRects(QUARRY_MAP);
+  assert.ok(obstacleRects.length > 0);
+
+  for (const round of quarryRounds) {
+    const indexed = indexRoundSamples(round);
+
+    for (const s of round.samples) {
+      if (!s.xy || s.gap) continue;
+      const xCm = s.xy[0] / 10;
+      const yCm = s.xy[1] / 10;
+      for (const rect of obstacleRects) {
+        const clearance = pointRectClearanceCm(xCm, yCm, rect);
+        assert.ok(
+          clearance >= 100,
+          `Round ${round.series}#${round.number} ${s.player}@${s.ms}ms (${xCm},${yCm}) clearance ${clearance.toFixed(1)} cm < 100 cm`
+        );
+      }
+    }
+
+    for (const [player, arr] of indexed.byPlayer.entries()) {
+      for (let i = 1; i < arr.length; i += 1) {
+        const prev = arr[i - 1];
+        const curr = arr[i];
+        if (!prev.xy || !curr.xy || prev.gap || curr.gap || prev.ms < 0 || curr.ms < 0) continue;
+        if (prev.alive === false || curr.alive === false) continue;
+        const dtMs = curr.ms - prev.ms;
+        if (dtMs <= 0 || dtMs > MAX_INTERP_GAP_MS) continue;
+        const distM = Math.hypot(curr.xy[0] - prev.xy[0], curr.xy[1] - prev.xy[1]) / 1000;
+        if (distM / (dtMs / 1000) > MAX_INTERP_SPEED_MPS) continue;
+
+        const x1 = prev.xy[0] / 10;
+        const y1 = prev.xy[1] / 10;
+        const x2 = curr.xy[0] / 10;
+        const y2 = curr.xy[1] / 10;
+        for (const rect of obstacleRects) {
+          assert.equal(
+            segmentIntersectsRectCm(x1, y1, x2, y2, rect, 0),
+            false,
+            `Continuous segment ${round.series}#${round.number} ${player} ${prev.ms}->${curr.ms}ms crosses obstacle`
+          );
+        }
+      }
+    }
+  }
+
+  // Verify break-stub ray clipping stops strictly outside obstacle walls
+  const baffle = obstacleRects[2]; // [5700..6900, 6600..7400]
+  const clipT = clipRayAgainstRectsCm(5550, 7000, 400, 0, [baffle], 30);
+  assert.ok(clipT > 0 && clipT < 0.5, `Expected stub ray to clip before obstacle, got t=${clipT}`);
+  assert.ok(5550 + 400 * clipT <= baffle.minX - 29.9);
 });
