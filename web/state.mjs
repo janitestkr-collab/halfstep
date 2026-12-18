@@ -1,11 +1,22 @@
 /**
- * Atomic workbench state and revision manager (§7.1).
- * - Single query, single selection, revision guard against stale async responses.
- * - Full Undo / Reset history.
- * - Safe URL preset fragment in fiction mode only (never persists local state in URLs).
+ * Atomic workbench state, v2 UI state, revision/options race guard, and full purge manager (§2, §7).
+ * - Single query, single selection, strict guard against stale async responses across
+ *   (revision, viewSeq, replaySeq, digest, source, optionsKey).
+ * - Full Undo / Reset history covering v1 + v2 UI state.
+ * - Safe URL preset fragment in fiction mode only (canonical 'canal', never persists local state).
+ * - Atomic purge() clears ALL v1+v2 state, focus, plan, veto, undo, and invokes cleanup handlers.
  */
 
 import { normalizeQuery } from './adapters/fiction.mjs';
+import {
+  normalizeMapInput,
+  isQueryCompatibleForDrill,
+  checkDrillCompatibility,
+  resolveScene,
+} from './scene.mjs';
+
+const VALID_LENSES = new Set(['atlas', 'weapon', 'replay', 'prep']);
+const VALID_VETO_FORMATS = new Set(['bo3', 'bo5']);
 
 export function createInitialQuery() {
   return normalizeQuery({
@@ -118,8 +129,39 @@ export function createExpiryMonitor({
   return { check, stop, attach, isFired: () => fired };
 }
 
+function buildVetoOrderSlots(pool, format, preferredOrder = null) {
+  const slotCount = format === 'bo5' ? 5 : 3;
+  const available = new Set(pool);
+  const result = [];
+  const used = new Set();
+
+  if (Array.isArray(preferredOrder)) {
+    for (const id of preferredOrder) {
+      if (result.length >= slotCount) break;
+      if (id != null && available.has(id) && !used.has(id)) {
+        result.push(id);
+        used.add(id);
+      }
+    }
+  }
+
+  for (const id of pool) {
+    if (result.length >= slotCount) break;
+    if (!used.has(id)) {
+      result.push(id);
+      used.add(id);
+    }
+  }
+
+  while (result.length < slotCount) {
+    result.push(null);
+  }
+  return result;
+}
+
 export function createWorkbenchState(adapter) {
   const listeners = new Set();
+  const purgeHandlers = new Set();
   let revision = 0;
   let viewSeq = 0;
   let replaySeq = 0;
@@ -132,6 +174,10 @@ export function createWorkbenchState(adapter) {
       ? adapter.catalog.maps.map((m) => m.id)
       : ['quarry', 'foundry', 'canal']
   );
+  const defaultSource = () => (
+    adapter.mode === 'fiction' && typeof adapter.getDrillPair === 'function' ? 'drill' : 'evidence'
+  );
+  const initialPool = defaultVetoPool();
 
   const state = {
     mode: adapter.mode,
@@ -155,12 +201,32 @@ export function createWorkbenchState(adapter) {
     inspectOpen: false,
     inspectTab: 'evidence',
     filtersOpen: false,
-    vetoPool: defaultVetoPool(),
-    vetoPinned: [defaultVetoPool()[0]].filter(Boolean),
+    vetoPool: initialPool,
+    vetoPinned: [initialPool[0]].filter(Boolean),
     skipGaps: false,
     observedOnly: false,
     undoStack: [],
+    // Halfstep v2 UI-only state (never written into closed v1 query/query.layer)
+    lens: 'atlas',
+    source: defaultSource(),
+    drillVariant: 'a',
+    focalId: null,
+    selectedBeatKey: null,
+    draftLeadMs: null,
+    planTool: adapter.mode === 'fiction' ? 'flash-arc' : null,
+    vetoFormat: 'bo3',
+    vetoOrder: buildVetoOrderSlots(initialPool, 'bo3'),
   };
+
+  function computeOptionsKey() {
+    return [
+      state.mode,
+      state.selfScout ? '1' : '0',
+      state.rehearsalCompId ?? '',
+      state.observedOnly ? '1' : '0',
+      state.source,
+    ].join('|');
+  }
 
   function emit(reason = 'update') {
     for (const fn of listeners) {
@@ -178,6 +244,15 @@ export function createWorkbenchState(adapter) {
       rehearsalCompId: state.rehearsalCompId,
       vetoPool: [...state.vetoPool],
       vetoPinned: [...state.vetoPinned],
+      vetoFormat: state.vetoFormat,
+      vetoOrder: [...state.vetoOrder],
+      lens: state.lens,
+      source: state.source,
+      drillVariant: state.drillVariant,
+      focalId: state.focalId,
+      selectedBeatKey: state.selectedBeatKey,
+      planTool: state.planTool,
+      observedOnly: state.observedOnly,
     };
   }
 
@@ -203,6 +278,19 @@ export function createWorkbenchState(adapter) {
     return err?.envelope?.code === 'EXPIRED';
   }
 
+  function isQueryDrillCompatible(q) {
+    return (
+      state.mode === 'fiction'
+      && typeof adapter.getDrillPair === 'function'
+      && !state.observedOnly
+      && isQueryCompatibleForDrill(q).ok
+    );
+  }
+
+  /**
+   * Atomically purge ALL v1 + v2 state, focus, plan, veto, undo, and volatile adapter caches,
+   * and invoke registered cleanup handlers (cursor lock, canvas/offscreen clear, print clear).
+   */
   function purgeExpiredState(envelope) {
     const wasExpired = expired && state.error?.code === 'EXPIRED';
     expired = true;
@@ -229,12 +317,32 @@ export function createWorkbenchState(adapter) {
     state.compareReplay = null;
     state.compareActive = false;
     state.compareLatched = false;
+    state.corridorWidthM = 0;
+    state.selfScout = false;
+    state.rehearsalCompId = null;
+    state.budgetSlider = 0;
     state.inspectOpen = false;
     state.filtersOpen = false;
     state.vetoPool = [];
     state.vetoPinned = [];
+    state.vetoFormat = 'bo3';
+    state.vetoOrder = [];
+    state.skipGaps = false;
+    state.observedOnly = false;
     state.undoStack = [];
+    // Clear all v2 UI fields atomically
+    state.lens = 'atlas';
+    state.source = 'evidence';
+    state.drillVariant = 'a';
+    state.focalId = null;
+    state.selectedBeatKey = null;
+    state.draftLeadMs = null;
+    state.planTool = null;
+
     if (!wasExpired) {
+      for (const handler of purgeHandlers) {
+        handler(state.error);
+      }
       emit('expired');
     }
   }
@@ -267,9 +375,21 @@ export function createWorkbenchState(adapter) {
     if (expired) return null;
     const myRev = ++revision;
     const myViewSeq = ++viewSeq;
+    const myOptionsKey = computeOptionsKey();
     if (activeAbort) activeAbort.abort();
     activeAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const signal = activeAbort?.signal;
+
+    // Never leave previous team/map feed, profiles, or replay lingering while loading a new team/map (§7)
+    const prevQuery = state.view?.query;
+    if (prevQuery && (prevQuery.team !== state.query.team || prevQuery.map !== state.query.map)) {
+      state.view = null;
+      state.activeReplay = null;
+      state.compareReplay = null;
+      state.selectedRoundKey = null;
+      state.selectedBeatKey = null;
+      state.focalId = null;
+    }
 
     state.revision = myRev;
     state.loading = true;
@@ -283,10 +403,11 @@ export function createWorkbenchState(adapter) {
         signal,
       });
 
-      // Revision & expiry guard: discard stale out-of-order responses (§7.1)
-      if (expired || myRev !== revision || myViewSeq !== viewSeq) return null;
+      // Strict stale/out-of-order guard across revision, viewSeq, and optionsKey (§7)
+      if (expired || myRev !== revision || myViewSeq !== viewSeq || myOptionsKey !== computeOptionsKey()) {
+        return null;
+      }
 
-      // Pick appropriate mark for current layer
       const existingMark = view.marks.find(
         (m) => m.key === state.selectedMarkKey && matchesPreferredLayer(m, state.query.layer)
       );
@@ -295,12 +416,13 @@ export function createWorkbenchState(adapter) {
         ?? view.marks[0]
         ?? null;
 
-      // Auto-load primary supporting round and paired exception round
       const primaryRef = nextMark?.evidence?.[0] ?? null;
       const exceptionRef = nextMark?.exceptions?.[0] ?? null;
 
       if (primaryRef) {
         const myReplaySeq = ++replaySeq;
+        const expectedDigest = view.digest;
+        const expectedSource = state.source;
         const currentStillValid = state.selectedRoundKey && (
           nextMark.evidence.some((e) => e.round === state.selectedRoundKey)
           || nextMark.exceptions.some((e) => e.round === state.selectedRoundKey)
@@ -315,15 +437,21 @@ export function createWorkbenchState(adapter) {
         state.selectedMarkKey = nextMark?.key ?? null;
 
         const [mainRep, compRep] = await Promise.all([
-          adapter.getReplay(targetRef, myRev, view.digest, { signal }),
+          adapter.getReplay(targetRef, myRev, expectedDigest, { signal }),
           exceptionRef
-            ? adapter.getReplay(exceptionRef, myRev, view.digest, { signal }).catch(handleCompareError)
+            ? adapter.getReplay(exceptionRef, myRev, expectedDigest, { signal }).catch(handleCompareError)
             : Promise.resolve(null),
         ]);
 
         if (expired || myRev !== revision || myViewSeq !== viewSeq) return null;
-        // Guard against a manual selectRound/selectMark completing while auto-replay was in flight (P1-12)
-        if (myReplaySeq === replaySeq) {
+        const replayStillCurrent = (
+          myReplaySeq === replaySeq
+          && expectedDigest === state.view?.digest
+          && expectedSource === state.source
+          && myOptionsKey === computeOptionsKey()
+          && (!mainRep?.digest || mainRep.digest === expectedDigest)
+        );
+        if (replayStillCurrent) {
           state.selectedRoundKey = targetRef.round;
           state.activeReplay = mainRep;
           state.compareReplay = compRep;
@@ -338,7 +466,9 @@ export function createWorkbenchState(adapter) {
         state.compareReplay = null;
       }
 
-      if (expired || myRev !== revision || myViewSeq !== viewSeq) return null;
+      if (expired || myRev !== revision || myViewSeq !== viewSeq || myOptionsKey !== computeOptionsKey()) {
+        return null;
+      }
       syncFictionHash();
       emit(reason);
       return view;
@@ -362,24 +492,40 @@ export function createWorkbenchState(adapter) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
+    registerPurgeHandler(fn) {
+      purgeHandlers.add(fn);
+      return () => purgeHandlers.delete(fn);
+    },
     refresh,
+    purge(envelope = null) {
+      purgeExpiredState(envelope ?? { v: 1, code: 'EXPIRED', revision, retryable: false });
+    },
     expireSession(envelope = null) {
       purgeExpiredState(envelope ?? { v: 1, code: 'EXPIRED', revision, retryable: false });
+    },
+
+    getScene() {
+      return resolveScene(state, adapter);
     },
 
     async updateQuery(patch, { recordUndo = true, notice = null } = {}) {
       if (expired) return null;
       if (recordUndo) pushUndo();
       const prevTeam = state.query.team;
-      const merged = { ...state.query, ...patch };
+      const normalizedPatch = { ...patch };
+      if (patch.map !== undefined) {
+        const canonicalMap = normalizeMapInput(state.mode, patch.map);
+        if (canonicalMap) normalizedPatch.map = canonicalMap;
+      }
+      const merged = { ...state.query, ...normalizedPatch };
 
       // Switching teams resets incompatible player/opponent/league filters with visible explanation (§3.2)
-      if (patch.team && patch.team !== prevTeam) {
+      if (normalizedPatch.team && normalizedPatch.team !== prevTeam) {
         merged.players = [];
         merged.opponents = [];
         merged.patches = [];
-        if (patch.leagues === undefined) {
-          const teamMeta = adapter.catalog?.teams?.find((t) => t.id === patch.team);
+        if (normalizedPatch.leagues === undefined) {
+          const teamMeta = adapter.catalog?.teams?.find((t) => t.id === normalizedPatch.team);
           const validLeagues = Array.isArray(teamMeta?.leagues)
             ? teamMeta.leagues
             : teamMeta?.league
@@ -392,7 +538,7 @@ export function createWorkbenchState(adapter) {
             merged.leagues = [];
           }
         }
-        state.notice = notice ?? `Switched squad to ${patch.team}; unavailable roster/league filters cleared (Undo available).`;
+        state.notice = notice ?? `Switched squad to ${normalizedPatch.team}; unavailable roster/league filters cleared (Undo available).`;
       } else if (notice !== null) {
         state.notice = notice;
       } else {
@@ -400,6 +546,9 @@ export function createWorkbenchState(adapter) {
       }
 
       state.query = normalizeQuery(merged);
+      if (state.source === 'drill' && !isQueryDrillCompatible(state.query)) {
+        state.source = 'evidence';
+      }
       return refresh('query');
     },
 
@@ -409,18 +558,34 @@ export function createWorkbenchState(adapter) {
       if (!mark) return;
       pushUndo();
       state.selectedMarkKey = mark.key;
+      // Clicking evidence immediately switches from drill to evidence (§2)
+      state.source = 'evidence';
+      state.selectedBeatKey = null;
+
       const mySeq = ++replaySeq;
       const myViewSeq = viewSeq;
       const viewRev = state.view.revision;
+      const expectedDigest = state.view.digest;
+      const expectedOptionsKey = computeOptionsKey();
       const primaryRef = mark.evidence[0] ?? null;
       const exceptionRef = mark.exceptions[0] ?? null;
       if (primaryRef) {
         try {
           const [mainRep, compRep] = await Promise.all([
-            adapter.getReplay(primaryRef, viewRev, state.view.digest),
-            exceptionRef ? adapter.getReplay(exceptionRef, viewRev, state.view.digest).catch(handleCompareError) : Promise.resolve(null),
+            adapter.getReplay(primaryRef, viewRev, expectedDigest),
+            exceptionRef
+              ? adapter.getReplay(exceptionRef, viewRev, expectedDigest).catch(handleCompareError)
+              : Promise.resolve(null),
           ]);
-          if (expired || mySeq !== replaySeq || myViewSeq !== viewSeq || viewRev !== state.view?.revision) return;
+          const stillValid = (
+            !expired
+            && mySeq === replaySeq
+            && myViewSeq === viewSeq
+            && viewRev === state.view?.revision
+            && expectedDigest === state.view?.digest
+            && expectedOptionsKey === computeOptionsKey()
+          );
+          if (!stillValid) return;
           state.selectedRoundKey = primaryRef.round;
           state.activeReplay = mainRep;
           state.compareReplay = compRep;
@@ -439,13 +604,16 @@ export function createWorkbenchState(adapter) {
 
     async selectRound(roundKey, { asCompare = false } = {}) {
       if (expired || !state.view) return;
+      state.source = 'evidence';
       const mySeq = ++replaySeq;
       const myViewSeq = viewSeq;
       const viewRev = state.view.revision;
+      const expectedDigest = state.view.digest;
+      const expectedOptionsKey = computeOptionsKey();
       const ref = { round: roundKey, subject: null, event: null, ms: 0, ordinal: 0 };
       let rep;
       try {
-        rep = await adapter.getReplay(ref, viewRev, state.view.digest);
+        rep = await adapter.getReplay(ref, viewRev, expectedDigest);
       } catch (err) {
         if (isExpiredError(err)) {
           purgeExpiredState(err.envelope);
@@ -454,12 +622,21 @@ export function createWorkbenchState(adapter) {
         if (expired) return;
         throw err;
       }
-      if (expired || mySeq !== replaySeq || myViewSeq !== viewSeq || viewRev !== state.view?.revision) return;
+      const stillValid = (
+        !expired
+        && mySeq === replaySeq
+        && myViewSeq === viewSeq
+        && viewRev === state.view?.revision
+        && expectedDigest === state.view?.digest
+        && expectedOptionsKey === computeOptionsKey()
+      );
+      if (!stillValid) return;
       if (asCompare) {
         state.compareReplay = rep;
       } else {
         state.selectedRoundKey = roundKey;
         state.activeReplay = rep;
+        state.selectedBeatKey = null;
       }
       emit('round');
     },
@@ -476,6 +653,18 @@ export function createWorkbenchState(adapter) {
       state.rehearsalCompId = prev.rehearsalCompId;
       state.vetoPool = prev.vetoPool;
       state.vetoPinned = prev.vetoPinned;
+      state.vetoFormat = prev.vetoFormat ?? 'bo3';
+      state.vetoOrder = Array.isArray(prev.vetoOrder)
+        ? prev.vetoOrder
+        : buildVetoOrderSlots(state.vetoPool, state.vetoFormat);
+      state.lens = prev.lens ?? 'atlas';
+      state.source = prev.source ?? defaultSource();
+      state.drillVariant = prev.drillVariant ?? 'a';
+      state.focalId = prev.focalId ?? null;
+      state.selectedBeatKey = prev.selectedBeatKey ?? null;
+      state.planTool = prev.planTool ?? null;
+      state.observedOnly = Boolean(prev.observedOnly);
+      state.draftLeadMs = null;
       state.notice = 'Restored previous state.';
       await refresh('undo');
     },
@@ -483,6 +672,7 @@ export function createWorkbenchState(adapter) {
     async resetAll() {
       if (expired) return;
       pushUndo();
+      const pool = defaultVetoPool();
       state.query = baseInitialQuery();
       state.corridorWidthM = 4;
       state.selfScout = false;
@@ -490,8 +680,18 @@ export function createWorkbenchState(adapter) {
       state.budgetSlider = 4700;
       state.compareActive = false;
       state.compareLatched = false;
-      state.vetoPool = defaultVetoPool();
-      state.vetoPinned = [state.vetoPool[0]].filter(Boolean);
+      state.vetoPool = pool;
+      state.vetoPinned = [pool[0]].filter(Boolean);
+      state.vetoFormat = 'bo3';
+      state.vetoOrder = buildVetoOrderSlots(pool, 'bo3');
+      state.observedOnly = false;
+      state.lens = 'atlas';
+      state.source = defaultSource();
+      state.drillVariant = 'a';
+      state.focalId = null;
+      state.selectedBeatKey = null;
+      state.draftLeadMs = null;
+      state.planTool = adapter.mode === 'fiction' ? 'flash-arc' : null;
       state.notice = 'Filters and rehearsal reset.';
       await refresh('reset');
     },
@@ -542,9 +742,129 @@ export function createWorkbenchState(adapter) {
     },
 
     setLocalUi(patch, reason = 'ui') {
-      if (expired) return;
-      Object.assign(state, patch);
+      if (expired || !patch) return;
+      const next = { ...patch };
+      if (next.lens !== undefined && !VALID_LENSES.has(next.lens)) {
+        delete next.lens;
+      }
+      if (next.vetoFormat !== undefined && !VALID_VETO_FORMATS.has(next.vetoFormat)) {
+        delete next.vetoFormat;
+      }
+      if (next.observedOnly === true && (next.source ?? state.source) === 'drill') {
+        next.source = 'evidence';
+      }
+      if (next.source === 'drill') {
+        const candidateState = { ...state, ...next };
+        if (!checkDrillCompatibility(candidateState, adapter).eligible) {
+          next.source = 'evidence';
+        }
+      }
+      Object.assign(state, next);
       emit(reason);
+    },
+
+    setLens(nextLens) {
+      if (expired || !VALID_LENSES.has(nextLens)) return;
+      if (state.lens === nextLens) return;
+      state.lens = nextLens;
+      emit('lens');
+    },
+
+    setSource(nextSource) {
+      if (expired) return;
+      if (nextSource === 'drill') {
+        const compat = checkDrillCompatibility({ ...state, source: 'drill' }, adapter);
+        if (!compat.eligible) {
+          state.source = 'evidence';
+          emit('source');
+          return;
+        }
+        state.source = 'drill';
+      } else {
+        state.source = 'evidence';
+      }
+      state.selectedBeatKey = null;
+      emit('source');
+    },
+
+    setDrillVariant(variant) {
+      if (expired || state.mode !== 'fiction') return;
+      const normalized = variant === 'b' ? 'b' : 'a';
+      if (state.drillVariant === normalized) return;
+      state.drillVariant = normalized;
+      state.selectedBeatKey = null;
+      emit('drill');
+    },
+
+    async setSelfScout(enabled) {
+      if (expired) return null;
+      const nextVal = Boolean(enabled);
+      if (state.selfScout === nextVal) return state.view;
+      pushUndo();
+      state.selfScout = nextVal;
+      return refresh('self-scout');
+    },
+
+    async setRehearsalComp(compId) {
+      if (expired) return null;
+      if (state.rehearsalCompId === compId) return state.view;
+      pushUndo();
+      state.rehearsalCompId = compId;
+      return refresh('rehearsal-comp');
+    },
+
+    setDraftLeadMs(ms) {
+      if (expired) return;
+      state.draftLeadMs = Number.isFinite(ms) ? Math.max(0, Math.min(6000, Math.trunc(Math.round(ms)))) : null;
+      emit('plan-draft');
+    },
+
+    async commitLeadMs(ms) {
+      if (expired || !Number.isFinite(ms)) return null;
+      const clamped = Math.max(0, Math.min(6000, Math.trunc(Math.round(ms))));
+      state.draftLeadMs = null;
+      return this.updateQuery({ leadMs: clamped });
+    },
+
+    setPlanTool(tool) {
+      if (expired) return;
+      state.planTool = tool ?? null;
+      emit('plan-tool');
+    },
+
+    setFocus(focalId, selectedBeatKey = state.selectedBeatKey) {
+      if (expired) return;
+      state.focalId = focalId ?? null;
+      state.selectedBeatKey = selectedBeatKey ?? null;
+      emit('focus');
+    },
+
+    setVetoFormat(format) {
+      if (expired || !VALID_VETO_FORMATS.has(format)) return;
+      pushUndo();
+      state.vetoFormat = format;
+      state.vetoOrder = buildVetoOrderSlots(state.vetoPool, format, state.vetoOrder);
+      emit('veto');
+    },
+
+    setVetoOrder(nextOrder) {
+      if (expired || !Array.isArray(nextOrder)) return;
+      pushUndo();
+      const slotCount = state.vetoFormat === 'bo5' ? 5 : 3;
+      const available = new Set(state.vetoPool);
+      const seen = new Set();
+      const cleaned = [];
+      for (let i = 0; i < slotCount; i += 1) {
+        const val = nextOrder[i] ?? null;
+        if (val != null && available.has(val) && !seen.has(val)) {
+          cleaned.push(val);
+          seen.add(val);
+        } else {
+          cleaned.push(null);
+        }
+      }
+      state.vetoOrder = cleaned;
+      emit('veto');
     },
 
     toggleVetoPin(mapId) {
@@ -563,14 +883,17 @@ export function createWorkbenchState(adapter) {
       pushUndo();
       state.vetoPool = state.vetoPool.filter((id) => id !== mapId);
       state.vetoPinned = state.vetoPinned.filter((id) => id !== mapId);
+      state.vetoOrder = buildVetoOrderSlots(state.vetoPool, state.vetoFormat, state.vetoOrder);
       emit('veto');
     },
 
     restoreVetoPool() {
       if (expired) return;
       pushUndo();
-      state.vetoPool = defaultVetoPool();
-      state.vetoPinned = [state.vetoPool[0]].filter(Boolean);
+      const pool = defaultVetoPool();
+      state.vetoPool = pool;
+      state.vetoPinned = [pool[0]].filter(Boolean);
+      state.vetoOrder = buildVetoOrderSlots(pool, state.vetoFormat);
       emit('veto');
     },
 
