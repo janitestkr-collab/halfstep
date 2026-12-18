@@ -9,7 +9,7 @@ import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1837,7 +1837,7 @@ test('R2 P2-5: verify-sarif rejects directory URIs and nested docs/engine/ paths
     assert.ok(nestedRes.failures.includes('missing_expected_scope_local/'));
     assert.ok(nestedRes.failures.includes('missing_expected_scope_web/'));
 
-    // 3. Valid normalized repo-relative .mjs URIs (file:///, ./, backslashes) -> PASS
+    // 3. Valid normalized .mjs URIs (repo-contained file:///, ./, backslashes) -> PASS
     const okPath = path.join(tmpDir, 'ok.sarif.json');
     fs.writeFileSync(
       okPath,
@@ -1847,7 +1847,7 @@ test('R2 P2-5: verify-sarif rejects directory URIs and nested docs/engine/ paths
             tool: { driver: { rules: [{ id: 'active-rule' }] } },
             invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
             artifacts: [
-              { location: { uri: 'file:///engine/query.mjs' } },
+              { location: { uri: pathToFileURL(path.join(REPO_ROOT, 'engine', 'query.mjs')).href } },
               { location: { uri: './local/serve.mjs' } },
               { location: { uri: 'web\\main.mjs' } }
             ],
@@ -2051,4 +2051,126 @@ test('R3 P1-B: README accurately distinguishes startup rejection vs runtime expi
   assert.match(readme, /optional housekeeping/i);
   assert.doesNotMatch(readme, /delete local cache shards and derived copies as required by `LICENSE\.md`/i);
   assert.doesNotMatch(readme, /delete all local cache copies per `LICENSE\.md`/i);
+});
+
+test('R4 P2-5: verify-sarif preserves absolute file:/// root semantics and rejects filesystem-root URIs and bases outside repoRoot', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halfstep-sarif-r4-'));
+  try {
+    const runVerifyCli = (sarifObj, filename) => {
+      const sarifPath = path.join(tmpDir, filename);
+      fs.writeFileSync(sarifPath, JSON.stringify(sarifObj));
+      const cli = spawnSync(process.execPath, ['tools/verify-sarif.mjs', sarifPath], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8'
+      });
+      return { status: cli.status, out: JSON.parse(cli.stdout) };
+    };
+
+    // 1. R4 counterexample 1: direct absolute file:/// URIs at filesystem root -> 0 scanned, HOLD, exit 1
+    const directRootRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            artifacts: [
+              { location: { uri: 'file:///engine/angles.mjs' } },
+              { location: { uri: 'file:///local/serve.mjs' } },
+              { location: { uri: 'file:///web/main.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'r4-direct-file-root.sarif.json'
+    );
+    assert.equal(directRootRes.status, 1);
+    assert.equal(directRootRes.out.status, 'HOLD');
+    assert.equal(directRootRes.out.scannedArtifactCount, 0);
+    assert.ok(directRootRes.out.failures.includes('zero_scanned_artifacts'));
+    assert.ok(directRootRes.out.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(directRootRes.out.failures.includes('missing_expected_scope_local/'));
+    assert.ok(directRootRes.out.failures.includes('missing_expected_scope_web/'));
+
+    // 2. R4 counterexample 2: explicit uriBaseId "SRC" with originalUriBaseIds.SRC.uri = "file:///" -> 0 scanned, HOLD, exit 1
+    const baseFileRootRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: { SRC: { uri: 'file:///' } },
+            artifacts: [
+              { location: { uri: 'engine/angles.mjs', uriBaseId: 'SRC' } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'SRC' } },
+              { location: { uri: 'web/main.mjs', uriBaseId: 'SRC' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'r4-base-file-root.sarif.json'
+    );
+    assert.equal(baseFileRootRes.status, 1);
+    assert.equal(baseFileRootRes.out.status, 'HOLD');
+    assert.equal(baseFileRootRes.out.scannedArtifactCount, 0);
+    assert.ok(baseFileRootRes.out.failures.includes('zero_scanned_artifacts'));
+    assert.ok(baseFileRootRes.out.failures.includes('missing_expected_scope_engine/'));
+    assert.ok(baseFileRootRes.out.failures.includes('missing_expected_scope_local/'));
+    assert.ok(baseFileRootRes.out.failures.includes('missing_expected_scope_web/'));
+
+    // 2b. Additional filesystem-root / authority / POSIX-root variants -> 0 scanned, HOLD, exit 1
+    const variantRootRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: {
+              LOCALROOT: { uri: 'file://localhost/' },
+              SLASHROOT: { uri: '/' }
+            },
+            artifacts: [
+              { location: { uri: 'engine/angles.mjs', uriBaseId: 'LOCALROOT' } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'SLASHROOT' } },
+              { location: { uri: '/web/main.mjs' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'r4-root-variants.sarif.json'
+    );
+    assert.equal(variantRootRes.status, 1);
+    assert.equal(variantRootRes.out.status, 'HOLD');
+    assert.equal(variantRootRes.out.scannedArtifactCount, 0);
+
+    // 3. Valid actual repo root file:/// URI base + direct absolute file:/// URI inside REPO_ROOT -> 3 scanned, PASS, exit 0
+    const repoRootUrl = pathToFileURL(REPO_ROOT + '/').href;
+    const directEngineUrl = pathToFileURL(path.join(REPO_ROOT, 'engine/angles.mjs')).href;
+    const validFileUrlRes = runVerifyCli(
+      {
+        runs: [
+          {
+            tool: { driver: { rules: [{ id: 'active-rule' }] } },
+            invocations: [{ executionSuccessful: true, toolExecutionNotifications: [] }],
+            originalUriBaseIds: { SRC: { uri: repoRootUrl } },
+            artifacts: [
+              { location: { uri: directEngineUrl } },
+              { location: { uri: 'local/serve.mjs', uriBaseId: 'SRC' } },
+              { location: { uri: 'web/main.mjs', uriBaseId: 'SRC' } }
+            ],
+            results: []
+          }
+        ]
+      },
+      'r4-valid-repo-file-urls.sarif.json'
+    );
+    assert.equal(validFileUrlRes.status, 0);
+    assert.equal(validFileUrlRes.out.status, 'PASS');
+    assert.equal(validFileUrlRes.out.scannedArtifactCount, 3);
+    assert.deepEqual(validFileUrlRes.out.failures, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -6,19 +6,27 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 
 export const DEFAULT_REQUIRED_SCOPE_PREFIXES = Object.freeze(['engine/', 'local/', 'web/']);
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+function isWindowsDrivePath(uri) {
+  return /^[A-Za-z]:[\\/]/.test(uri);
+}
+
+function isFileScheme(uri) {
+  return /^file:/i.test(uri);
+}
+
 function hasNonFileUriScheme(uri) {
-  if (/^[A-Za-z]:[\\/]/.test(uri)) return false;
-  if (/^file:/i.test(uri)) return false;
+  if (isWindowsDrivePath(uri)) return false;
+  if (isFileScheme(uri)) return false;
   return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(uri);
 }
 
 function isAbsoluteUriOrPath(uri) {
-  return /^file:/i.test(uri) || uri.startsWith('/') || /^[A-Za-z]:[\\/]/.test(uri);
+  return isFileScheme(uri) || uri.startsWith('/') || uri.startsWith('\\\\') || isWindowsDrivePath(uri);
 }
 
 function decodeUriText(raw) {
@@ -29,33 +37,93 @@ function decodeUriText(raw) {
   }
 }
 
-function stripFileScheme(uri) {
-  let u = uri.trim().replace(/\\/g, '/');
-  if (/^file:\/\/\/[A-Za-z]:\//i.test(u)) {
-    u = u.slice('file:///'.length);
-  } else if (/^file:\/\/localhost\/[A-Za-z]:\//i.test(u)) {
-    u = u.slice('file://localhost/'.length);
-  } else if (/^file:\/\/localhost\//i.test(u)) {
-    u = u.slice('file://localhost/'.length);
-  } else if (/^file:\/\/\//i.test(u)) {
-    u = u.slice('file:///'.length);
-  } else if (/^file:\/\//i.test(u)) {
-    u = u.slice('file://'.length);
-  }
-  return u;
+function hasDisallowedDotDotSegment(rawText) {
+  const decoded = decodeUriText(rawText);
+  if (decoded === null || decoded.includes('\0')) return true;
+  const normalized = decoded.replace(/\\/g, '/');
+  return normalized.split('/').some((seg) => seg === '..');
 }
 
-function joinUriParts(base, child) {
-  if (!base) return child;
-  const cleanBase = base.endsWith('/') ? base : `${base}/`;
-  return `${cleanBase}${child}`;
+function toDirectoryUrl(url) {
+  const dirUrl = new URL(url.href);
+  if (!dirUrl.pathname.endsWith('/')) {
+    dirUrl.pathname = `${dirUrl.pathname}/`;
+  }
+  return dirUrl;
+}
+
+/**
+ * Parse an absolute `file:` URI or absolute filesystem path into a canonical `file:` URL
+ * without ever stripping the root into a repo-relative path.
+ */
+function parseAbsoluteToFileUrl(raw, { asDirectory = false } = {}) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\0') || hasNonFileUriScheme(trimmed)) return null;
+  if (hasDisallowedDotDotSegment(trimmed)) return null;
+
+  let parsed = null;
+  try {
+    if (isFileScheme(trimmed)) {
+      // Reject opaque non-hierarchical file: URIs such as "file:engine/angles.mjs"
+      if (!/^file:\//i.test(trimmed)) return null;
+      parsed = new URL(trimmed);
+    } else if (isWindowsDrivePath(trimmed) || trimmed.startsWith('\\\\')) {
+      if (process.platform !== 'win32') return null;
+      parsed = pathToFileURL(trimmed);
+    } else if (trimmed.startsWith('/')) {
+      // Preserve filesystem-root absolute semantics (never drop leading '/')
+      parsed = new URL(trimmed, 'file:///');
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  if (!parsed || parsed.protocol !== 'file:' || parsed.search || parsed.hash) {
+    return null;
+  }
+  return asDirectory ? toDirectoryUrl(parsed) : parsed;
+}
+
+function normalizeRelativeUriPart(raw, { allowTrailingSlash = false } = {}) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\0') || hasNonFileUriScheme(trimmed)) return null;
+  if (isAbsoluteUriOrPath(trimmed)) return null;
+  if (trimmed.includes('?') || trimmed.includes('#')) return null;
+
+  const decoded = decodeUriText(trimmed);
+  if (decoded === null || decoded.includes('\0')) return null;
+
+  let rel = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  let decodedRel = decoded.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+
+  if (allowTrailingSlash) {
+    rel = rel.replace(/\/+$/, '');
+    decodedRel = decodedRel.replace(/\/+$/, '');
+    if (!rel) return '';
+  } else if (!rel || rel.endsWith('/')) {
+    return null;
+  }
+
+  const rawSegments = rel.split('/');
+  const decodedSegments = decodedRel.split('/');
+  if (
+    rawSegments.some((seg) => seg === '' || seg === '.' || seg === '..') ||
+    decodedSegments.some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    return null;
+  }
+
+  return allowTrailingSlash ? `${rel}/` : rel;
 }
 
 /**
  * Resolve `run.originalUriBaseIds[uriBaseId]` ONLY when `uriBaseId` is explicitly present
  * on `artifact.location` and matches an own key in `run.originalUriBaseIds`.
+ * Returns a directory `file:` URL or `null` if invalid/unknown/cyclic.
  */
-function resolveExplicitUriBase(uriBaseId, run) {
+function resolveExplicitUriBaseUrl(uriBaseId, run, repoBaseUrl) {
   const baseIds = run?.originalUriBaseIds;
   if (!baseIds || typeof baseIds !== 'object') return null;
 
@@ -71,35 +139,47 @@ function resolveExplicitUriBase(uriBaseId, run) {
     const entry = baseIds[currentId];
     if (!entry || typeof entry !== 'object') return null;
 
+    let entryUri = '';
     if (entry.uri !== undefined && entry.uri !== null) {
       if (typeof entry.uri !== 'string') return null;
-      const trimmed = entry.uri.trim();
-      if (trimmed) {
-        if (hasNonFileUriScheme(trimmed)) return null;
-        const decoded = decodeUriText(trimmed);
-        if (decoded === null || decoded.includes('\0')) return null;
-        chain.push(decoded.replace(/\\/g, '/'));
-      }
+      entryUri = entry.uri.trim();
+      if (entryUri.includes('\0') || hasNonFileUriScheme(entryUri)) return null;
     }
 
+    let parentId = null;
     if (entry.uriBaseId !== undefined && entry.uriBaseId !== null && entry.uriBaseId !== '') {
       if (typeof entry.uriBaseId !== 'string') return null;
-      currentId = entry.uriBaseId;
+      parentId = entry.uriBaseId;
+    }
+
+    chain.push({ uri: entryUri, hasParent: parentId !== null });
+    currentId = parentId;
+  }
+
+  let currentUrl = toDirectoryUrl(repoBaseUrl);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const { uri, hasParent } = chain[i];
+    if (!uri) continue;
+
+    if (isAbsoluteUriOrPath(uri)) {
+      if (hasParent) return null;
+      const absUrl = parseAbsoluteToFileUrl(uri, { asDirectory: true });
+      if (!absUrl) return null;
+      currentUrl = absUrl;
     } else {
-      currentId = null;
+      const relPart = normalizeRelativeUriPart(uri, { allowTrailingSlash: true });
+      if (relPart === null) return null;
+      if (relPart) {
+        try {
+          currentUrl = toDirectoryUrl(new URL(relPart, currentUrl));
+        } catch {
+          return null;
+        }
+      }
     }
   }
 
-  let resolvedBase = '';
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const part = chain[i];
-    if (isAbsoluteUriOrPath(part)) {
-      resolvedBase = part;
-    } else {
-      resolvedBase = joinUriParts(resolvedBase, part);
-    }
-  }
-  return resolvedBase;
+  return currentUrl;
 }
 
 function isOutsideRelativePath(rel) {
@@ -110,8 +190,9 @@ function isOutsideRelativePath(rel) {
  * Normalize a SARIF artifact location (or URI string) to a strict repo-relative POSIX `.mjs`
  * source path that exists as a regular file on disk inside `repoRoot`.
  * Resolves `originalUriBaseIds[uriBaseId]` ONLY when `location.uriBaseId` is explicitly present.
+ * Preserves absolute `file:` / filesystem-root URI semantics via standard `URL` + `fileURLToPath`.
  * Returns null for directories, missing files, traversal outside root, unreferenced/unknown bases,
- * or non-`.mjs` files.
+ * platform-unconvertible file URIs, or non-`.mjs` files.
  */
 export function normalizeSarifArtifactUri(
   rawLocationOrUri,
@@ -131,61 +212,52 @@ export function normalizeSarifArtifactUri(
   const trimmedUri = rawUri.trim();
   if (!trimmedUri || trimmedUri.includes('\0') || hasNonFileUriScheme(trimmedUri)) return null;
 
-  const decodedUri = decodeUriText(trimmedUri);
-  if (decodedUri === null || decodedUri.includes('\0')) return null;
+  const resolvedRoot = path.resolve(repoRoot ?? DEFAULT_REPO_ROOT);
+  const repoBaseUrl = toDirectoryUrl(pathToFileURL(resolvedRoot));
 
-  let combined = decodedUri.replace(/\\/g, '/');
+  let resolvedUrl = null;
 
   // Resolve originalUriBaseIds ONLY when artifact.location.uriBaseId is explicitly present
   if (explicitBaseId !== undefined && explicitBaseId !== null && explicitBaseId !== '') {
     if (typeof explicitBaseId !== 'string') return null;
-    const basePrefix = resolveExplicitUriBase(explicitBaseId, run);
-    if (basePrefix === null) return null;
-    if (isAbsoluteUriOrPath(combined)) return null;
-    if (basePrefix) {
-      combined = joinUriParts(basePrefix, combined);
+    if (isAbsoluteUriOrPath(trimmedUri)) return null;
+    const baseUrl = resolveExplicitUriBaseUrl(explicitBaseId, run, repoBaseUrl);
+    if (!baseUrl) return null;
+    const relUri = normalizeRelativeUriPart(trimmedUri);
+    if (!relUri) return null;
+    try {
+      resolvedUrl = new URL(relUri, baseUrl);
+    } catch {
+      return null;
+    }
+  } else if (isAbsoluteUriOrPath(trimmedUri)) {
+    resolvedUrl = parseAbsoluteToFileUrl(trimmedUri);
+  } else {
+    const relUri = normalizeRelativeUriPart(trimmedUri);
+    if (!relUri) return null;
+    try {
+      resolvedUrl = new URL(relUri, repoBaseUrl);
+    } catch {
+      return null;
     }
   }
 
-  let u = stripFileScheme(combined);
-  if (!u || u.includes('\0')) return null;
-
-  const resolvedRoot = path.resolve(repoRoot ?? DEFAULT_REPO_ROOT);
-
-  // Strip repoRoot absolute prefix when artifact URI resolved to an absolute path inside repoRoot
-  const rootPosix = resolvedRoot.replace(/\\/g, '/');
-  const rootWithSlash = rootPosix.endsWith('/') ? rootPosix : `${rootPosix}/`;
-  const rootNoLeadSlash = rootWithSlash.startsWith('/') ? rootWithSlash.slice(1) : rootWithSlash;
-  const cmpU = process.platform === 'win32' ? u.toLowerCase() : u;
-  const cmpRootWithSlash = process.platform === 'win32' ? rootWithSlash.toLowerCase() : rootWithSlash;
-  const cmpRootNoLead = process.platform === 'win32' ? rootNoLeadSlash.toLowerCase() : rootNoLeadSlash;
-
-  if (cmpU.startsWith(cmpRootWithSlash)) {
-    u = u.slice(rootWithSlash.length);
-  } else if (rootNoLeadSlash !== rootWithSlash && cmpU.startsWith(cmpRootNoLead)) {
-    u = u.slice(rootNoLeadSlash.length);
-  }
-
-  // Strip leading ./ segments
-  u = u.replace(/^(?:\.\/)+/, '');
-
-  // Reject directories, absolute paths outside root, drive letters, and traversal/empty segments
-  if (!u || u.endsWith('/') || u.startsWith('/') || /^[A-Za-z]:\//.test(u)) {
+  if (!resolvedUrl || resolvedUrl.protocol !== 'file:' || resolvedUrl.search || resolvedUrl.hash) {
     return null;
   }
-  const segments = u.split('/');
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+  if (resolvedUrl.pathname.endsWith('/')) {
     return null;
   }
 
-  // Require a real `.mjs` source file (non-empty basename before `.mjs`)
-  const basename = segments[segments.length - 1];
-  if (!/^[^/]+\.mjs$/.test(basename) || basename === '.mjs') {
+  let absPath;
+  try {
+    absPath = fileURLToPath(resolvedUrl);
+  } catch {
     return null;
   }
+  if (!absPath || absPath.includes('\0')) return null;
 
   // Verify containment inside repoRoot and actual regular-file existence on disk
-  const absPath = path.resolve(resolvedRoot, ...segments);
   const relFromRoot = path.relative(resolvedRoot, absPath);
   if (isOutsideRelativePath(relFromRoot)) {
     return null;
@@ -196,10 +268,11 @@ export function normalizeSarifArtifactUri(
     return null;
   }
 
+  let relFromReal;
   try {
     const realRoot = fs.realpathSync(resolvedRoot);
     const realFile = fs.realpathSync(absPath);
-    const relFromReal = path.relative(realRoot, realFile);
+    relFromReal = path.relative(realRoot, realFile);
     if (isOutsideRelativePath(relFromReal)) {
       return null;
     }
@@ -207,7 +280,19 @@ export function normalizeSarifArtifactUri(
     return null;
   }
 
-  return u;
+  const normalizedPosix = relFromReal.replace(/\\/g, '/');
+  const segments = normalizedPosix.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    return null;
+  }
+
+  // Require a real `.mjs` source file (non-empty basename before `.mjs`)
+  const basename = segments[segments.length - 1];
+  if (!/^[^/]+\.mjs$/.test(basename) || basename === '.mjs') {
+    return null;
+  }
+
+  return normalizedPosix;
 }
 
 function matchesRequiredScopeFile(normalizedUri, prefix) {
