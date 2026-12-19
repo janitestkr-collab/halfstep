@@ -79,7 +79,7 @@ Junie again followed strict Red -> Green TDD:
 | **JetBrains Junie CLI `26.12.2`** | Isolated TDD hardening of Bo3/Bo5 veto invariants & edge-case tests | Commit `c8a3fd2` (`engine/veto.mjs` +34/−1, `test/veto.test.mjs` +196; `74 -> 89` passing tests) |
 | **JetBrains Qodana (`qodana-js`)** | Automated static analysis gate (`failThreshold: 0`) + strict SARIF verifier (resolved 40/40 findings -> 0 problems on live Ubuntu CI) | [CI Run #50367310313 (`0 problem detected`)](https://github.com/janitestkr-collab/halfstep/actions/runs/50367310313), `qodana.yaml`, `.github/workflows/qodana.yml`, `tools/verify-sarif.mjs` |
 | **JetBrains Air CLI `3.2.0`** | Installed & verified locally as agent gateway CLI (`proof/toolchain.lock.json`) | Verified binary hash & version; authoring executed directly via Junie CLI |
-| **Multi-Agent Architecture / Adversarial Review** | Architecture specification, parallel Canvas 2D / Node 24 zstd implementation, and 5-round independent blind G3 code audits | 19 Stage 4 + 6 Stage 6 counterexamples fixed (`test/audit-regressions.test.mjs`, `qa/{macro,meso,micro}.mjs`) |
+| **Multi-Agent Architecture / Adversarial Review** | Architecture specification, parallel Canvas 2D / Node 24 zstd implementation, and 6-round independent adversarial code reviews | 25 independent review counterexamples fixed (`test/audit-regressions.test.mjs`, `qa/{macro,meso,micro}.mjs`) |
 | **Human Maintainer** | Prompt scoping, perma-ban esports domain catch, diff review, license isolation | Session 2 domain correction (`picks <= matchN` & `picks + bans <= totalSeries`), `guard.mjs --all` (`0` violations) |
 
 ### Reproduce the Accepted Diff Locally
