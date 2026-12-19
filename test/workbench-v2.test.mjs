@@ -1262,3 +1262,98 @@ test('W14: Scan Dart filter with zero origin marks withholds entry directive and
   assert.deepEqual(store.state.query.abilities, []);
   assert.equal(store.getSelectedMark()?.kind, 'origin');
 });
+
+test('W15: clearMostRestrictiveFilter relaxes bin on Foundry/Harbor 40+ hold, preserves empty estimate state without Quarry reset, and formats contact empty label', async () => {
+  const adapter = createFictionAdapter(2627);
+  const store = createWorkbenchState(adapter);
+  await store.refresh('boot');
+
+  const mapCases = [
+    { id: 'foundry', label: 'Foundry', lane: 'Kiln Walk' },
+    { id: 'canal', label: 'Harbor', lane: 'Lock Gate' },
+  ];
+
+  // 1) Foundry & Harbor Operator & Odin (hold) -> long-rifle -> 40+ -> clearMostRestrictiveFilter relaxes bin only
+  for (const m of mapCases) {
+    store.setLens('weapon');
+    await store.updateQuery({
+      map: m.id,
+      layer: 'hold',
+      phase: null,
+      weapons: ['long-rifle'],
+      bin: '40+',
+    });
+    assert.equal(store.getSelectedMark(), null, `${m.id} 40+ hold must start empty`);
+
+    await store.clearMostRestrictiveFilter();
+
+    assert.equal(store.state.query.map, m.id, `${m.id} hold clear must preserve map`);
+    assert.equal(store.state.query.layer, 'hold', `${m.id} hold clear must preserve layer`);
+    assert.deepEqual(store.state.query.weapons, ['long-rifle'], `${m.id} hold clear must preserve weapon`);
+    assert.equal(store.state.query.bin, 'all', `${m.id} hold clear must relax bin to all`);
+    assert.match(store.state.notice, /Cleared time window filter/i);
+
+    const mark = store.getSelectedMark();
+    assert.equal(mark?.key, `${m.id}-hold-long-rifle-0-20`);
+    assert.equal(mark?.stat?.hits, 2);
+    assert.equal(mark?.stat?.eligible, 3);
+
+    const profile = store.state.view.profiles.find((p) => p.id === 'long-rifle');
+    assert.equal(profile?.windows?.[0]?.forward, 2);
+    assert.equal(profile?.windows?.[0]?.observable, 3);
+
+    const briefText = collectBriefText(store.state, store.getScene());
+    assert.match(briefText, new RegExp(`Map: ${m.label}`));
+    assert.match(briefText, new RegExp(`Hold flash before ${m.lane} contact`));
+    assert.match(briefText, /Denominator: 2\/3 eligible rounds/);
+    assert.doesNotMatch(briefText, /Map: Quarry|Clear West before entry|14\/20/);
+  }
+
+  // 2) Foundry & Harbor Impact QA (estimate) -> clearMostRestrictiveFilter keeps map/layer empty without resetting to Quarry origin 14/20
+  for (const m of mapCases) {
+    store.setLens('atlas');
+    await store.updateQuery({
+      map: m.id,
+      layer: 'estimate',
+      phase: null,
+      weapons: [],
+      bin: 'all',
+    });
+    assert.equal(store.getSelectedMark(), null, `${m.id} estimate must start empty`);
+    const undoDepthBefore = store.state.undoStack.length;
+
+    await store.clearMostRestrictiveFilter();
+
+    assert.equal(store.state.query.map, m.id, `${m.id} estimate clear must preserve map`);
+    assert.equal(store.state.query.layer, 'estimate', `${m.id} estimate clear must preserve layer`);
+    assert.equal(store.state.query.phase, null);
+    assert.deepEqual(store.state.query.weapons, []);
+    assert.equal(store.getSelectedMark(), null);
+    assert.equal(store.state.activeReplay, null);
+    assert.equal(store.state.compareReplay, null);
+    assert.equal(store.state.undoStack.length, undoDepthBefore, 'No-op clear must not push duplicate undo entry');
+    assert.equal(store.state.view.marks.some((mk) => mk.kind === 'estimate'), false);
+    assert.match(store.state.notice, /No matching observations on this map and layer; use Reset/i);
+
+    const briefText = collectBriefText(store.state, store.getScene());
+    const primarySection = briefText.split('Rehearsal Plan and Assumptions')[0];
+    assert.match(primarySection, new RegExp(`Map: ${m.label}`));
+    assert.match(primarySection, /Review supporting clips before committing utility/);
+    assert.match(primarySection, /Denominator: — \(no eligible rounds in current filter\)\./);
+    assert.match(primarySection, /No comparable exception in this filter\./);
+    assert.doesNotMatch(primarySection, /Map: Quarry|Clear West before entry|14\/20|Supporting evidence: Round/);
+  }
+
+  // 3) Non-origin empty wording interpolates active layer label ('contact', not hardcoded 'origin')
+  await store.updateQuery({
+    map: 'quarry',
+    layer: 'contact',
+    phase: null,
+    abilities: ['wire-anchor'],
+    weapons: [],
+  });
+  assert.equal(store.getSelectedMark(), null);
+  const contactCardText = collectAtlasCardText(store.state, store.getSelectedMark());
+  assert.match(contactCardText, /No Wire Anchor contact observations in this filter\./);
+  assert.doesNotMatch(contactCardText, /origin observations in this filter/);
+});

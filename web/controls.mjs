@@ -322,8 +322,9 @@ export function renderAtlasCalloutCard(card, state, view, mark, handlers = {}) {
 
   if (!activeMark) {
     card.classList.add('is-panel-mode');
+    const layerLabel = state.query?.layer || 'origin';
     const caption = abLabel && Array.isArray(view?.marks) && view.marks.length > 0
-      ? `No ${abLabel} origin observations in this filter.`
+      ? `No ${abLabel} ${layerLabel} observations in this filter.`
       : 'No rounds matched this combination of filters.';
     card.append(
       el('h2', 'card-action', 'No eligible rounds'),

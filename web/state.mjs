@@ -767,9 +767,9 @@ export function createWorkbenchState(adapter) {
 
     async clearMostRestrictiveFilter() {
       if (expired) return;
-      pushUndo();
       const base = { ...state.query };
       const relaxations = [];
+      if (base.bin && base.bin !== 'all') relaxations.push({ label: 'time window', patch: { bin: 'all' } });
       if (base.samePlayer) relaxations.push({ label: 'same-player', patch: { samePlayer: false } });
       if (base.players.length > 0) relaxations.push({ label: 'player', patch: { players: [] } });
       if (base.agents.length > 0) relaxations.push({ label: 'agent', patch: { agents: [] } });
@@ -804,11 +804,19 @@ export function createWorkbenchState(adapter) {
       }
 
       if (expired) return;
-      state.query = chosen ? chosen.query : baseInitialQuery();
-      state.notice = chosen
-        ? `Cleared ${chosen.label} filter to restore eligible rounds.`
-        : 'Reset filters to restore eligible rounds.';
-      await refresh('clear-filter');
+      if (chosen) {
+        pushUndo();
+        state.query = chosen.query;
+        if (state.source === 'drill' && !isQueryDrillCompatible(state.query)) {
+          state.source = 'evidence';
+        }
+        state.notice = `Cleared ${chosen.label} filter to restore eligible rounds.`;
+        await refresh('clear-filter');
+        return;
+      }
+
+      state.notice = 'No matching observations on this map and layer; use Reset to return to the default view.';
+      emit('clear-filter');
     },
 
     setLocalUi(patch, reason = 'ui') {
