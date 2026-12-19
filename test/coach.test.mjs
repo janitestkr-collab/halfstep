@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportBook, parseScrim, place, snapshot, template } from '../web/playbook.mjs';
+import { groupedCalls } from '../web/brief.mjs';
+import { counterDrill, entryCheck, exportBook, parseScrim, place, snapshot, template } from '../web/playbook.mjs';
 import { scout } from '../web/pro.mjs';
 
 test('Lotus Odin uses all defender rounds and Corrode omits missing observations', () => {
@@ -49,4 +50,48 @@ test('Reject malformed scrims, conflicting frames, walls and non-numeric coordin
   const json = exportBook(parseScrim(template, 'csv'));
   assert.throws(() => parseScrim(json.replace('"x":21', '"x":"21"'), 'json'), /open floor/);
   assert.throws(() => parseScrim('[{}]', 'json'), /fields/);
+});
+
+test('Missing map data keeps the squad and offers no substitute call', () => {
+  const missing = scout('Corrode', 'Cloud9 GC');
+  assert.equal(missing.squad.name, 'Cloud9 GC');
+  assert.match(missing.reason, /Corrode.*Cloud9 GC/);
+  assert.equal(missing.call, '');
+  assert.deepEqual(missing.panels, []);
+});
+
+test('Odin frequency, conditional wins and practice location stay distinct', () => {
+  const { evidence, call } = scout('Lotus', 'NRG');
+  assert.match(evidence, /47\/117 defender rounds.*Full-buy wins.*32\/46.*18\/36/);
+  assert.match(call, /C or A.*hypothesis/);
+  assert.doesNotMatch(scout('Lotus', 'G2').evidence, /32\/46/);
+});
+
+const makePair = () => counterDrill(1, 'NRG', 'Lotus', 'Listen for spam', 'Rifle seen');
+
+test('Both branches open populated and retain the coach cues across a JSON round trip', () => {
+  const pair = makePair();
+  assert.deepEqual(parseScrim(exportBook(pair), 'json'), pair);
+  for (const round of pair) assert.equal(snapshot(round.frames, 0).size, 4);
+  assert.ok(snapshot(pair[0].frames, 4).has('U'));
+  assert.ok(!snapshot(pair[1].frames, 8).has('U'));
+});
+
+test('Entry before the landing is exposed, equality is covered and B holds utility', () => {
+  const [a, b] = makePair();
+  const { entry } = entryCheck(a);
+  entry.time = 3.9;
+  assert.equal(entryCheck(a).risk, true);
+  entry.time = 4;
+  assert.equal(entryCheck(a).risk, false);
+  assert.match(entryCheck(b).message, /Save utility/);
+  assert.equal(entryCheck(b).entry.time, 4);
+});
+
+test('Player sheet combines simultaneous team calls and sorts by numeric time', () => {
+  const [, b] = makePair();
+  const groups = groupedCalls(b.frames.toReversed());
+  assert.deepEqual(groups.map(group => group.time), [0, 2, 4]);
+  assert.match(groups[1].text, /A3.*keep utility.*A1.*clear/);
+  assert.match(groups[2].text, /A2.*D1/);
 });
