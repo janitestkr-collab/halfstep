@@ -1460,7 +1460,7 @@ function createControlsHarness(adapter) {
     getElementById: (id) => byId.get(id) ?? null,
     querySelector: (sel) => (sel === '.rail-barrier-label' ? barrierLabel : null),
     querySelectorAll: (sel) => {
-      const m = sel.match(/^\[([a-z-]+)\]$/);
+      const m = sel.match(/^\[([a-z-]+)]$/);
       return m ? (byAttr.get(m[1]) ?? []) : [];
     },
   };
