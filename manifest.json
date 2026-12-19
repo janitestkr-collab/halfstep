@@ -2,7 +2,7 @@
   "v": 1,
   "mode": "fiction",
   "seed": 2627,
-  "buildSha256": "7c1bd0d33e83ce46a13e6b7f718d75f2297913e7656ff6460be76ccc103fe9e3",
+  "buildSha256": "2000b52833795464db0eeee44e6873ab7dcea4fa28f0fa213fd98f5e8091e92f",
   "files": [
     {
       "path": "access.mjs",
@@ -141,8 +141,8 @@
     },
     {
       "path": "studio.mjs",
-      "bytes": 11819,
-      "sha256": "10478d7fa50a0b05c78aac0309c3edb6a99529b887abc8d620c271ff3f649cf7"
+      "bytes": 11877,
+      "sha256": "40d6255e01a86013c5f9ae850e5dd2c2662e92158ce97c73c651e8cc0c1c253c"
     }
   ]
 }

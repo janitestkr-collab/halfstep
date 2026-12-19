@@ -307,7 +307,10 @@ export function mountCoach(pause) {
   el('book-save').onclick = () => {
     try {
       const json = exportBook(rounds);
-      if (new Blob([json]).size > 2_000_000) throw Error('Playbook exceeds 2 MB. Shorten callouts.');
+      if (new Blob([json]).size > 2_000_000) {
+        notice('Playbook exceeds 2 MB. Shorten callouts.');
+        return;
+      }
       download('practice.json', json, 'application/json');
       notice('JSON prepared · ' + roundCount());
     } catch (error) {
@@ -318,7 +321,10 @@ export function mountCoach(pause) {
     if (!file) return;
     stop();
     try {
-      if (file.size > 2_000_000) throw Error('File limit is 2 MB.');
+      if (file.size > 2_000_000) {
+        notice('File limit is 2 MB.');
+        return;
+      }
       const incoming = parseScrim(await file.text(), file.name.split('.').pop().toLowerCase());
       remember();
       rounds = incoming;
