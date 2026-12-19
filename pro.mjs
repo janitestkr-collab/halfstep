@@ -30,10 +30,14 @@ function opPair([withOp, without]) {
 
 export function scout(map, id) {
   const available = squads.filter((s, i) => map === 'All maps' || s[map.toLowerCase()] || setups[map]?.[i]);
-  const squad = available.find(s => s.name === id) ?? available[0];
+  const squad = squads.find(s => s.name === id);
+  if (!available.includes(squad)) return {
+    available, squad, panels: [], call: '', reason: 'No ' + map + ' sample for ' + id + '. Choose another map.',
+  };
   const index = squads.indexOf(squad);
-  const result = { available, squad, panels: [], call: squad.call };
+  const result = { available, squad, panels: [], call: squad.call, threat: 'Operator' };
   if (map === 'All maps') {
+    result.evidence = 'Full-buy wins · ' + squad.op[0] + '% with Operator vs ' + squad.op[1] + '% without';
     result.panels.push(opPair(squad.op), {
       title: 'Early Operator contact',
       bars: squads.map(s => [s.name, s.contact]),
@@ -42,6 +46,8 @@ export function scout(map, id) {
   } else if (setups[map]) {
     const [ability, a, b, n, call] = setups[map][index];
     result.call = call;
+    result.threat = ability;
+    result.evidence = ability + ' origins · leading cells ' + a + '/' + n + ' and ' + b + '/' + n + ' eligible rounds (first 20 s)';
     result.panels.push({
       title: ability + ' origins',
       bars: [['Top cell', 100*a/n, a + '/' + n], ['Second cell', 100*b/n, b + '/' + n]],
@@ -58,6 +64,12 @@ export function scout(map, id) {
     });
   } else {
     const key = map.toLowerCase();
+    const [count, total] = squad[key];
+    result.threat = 'Odin';
+    result.evidence = 'Odin held · ' + count + '/' + total + ' defender rounds (all buys)';
+    if (map === 'Lotus' && id === 'NRG') {
+      result.evidence += '  /  Full-buy wins · 32/46 with Odin vs 18/36 without';
+    }
     const bars = available.map(s => {
       const [hits, n] = s[key];
       return [s.name, 100 * hits / n, hits + '/' + n];
@@ -75,7 +87,7 @@ export function scout(map, id) {
       result.call = [
         'Trial a selective Odin hold in practice. Compare it with your rifle defense before committing to the buy.',
         'Smoke the long cross before entry. Cloud9 GC held an Operator in 14 of 71 rounds.',
-        'Displace Omen and Vyse before scaling C or A. NRG won 32/46 full buys with Odin vs 18/36 without.',
+        'Displace the holder before entry. C or A is a coach practice hypothesis. The counts do not establish location.',
         'Clear long sightlines first. Budget a second clear for a possible Fade or Breach Odin.',
         'Scout Fade before crossing thin cover. N4RRATE carried 20 of the 25 Odins.',
       ][index];
@@ -93,12 +105,35 @@ export function mountBrief(root, rehearse) {
   const map = root.querySelector('#pro-map');
   const chart = root.querySelector('#pro-chart');
   const action = root.querySelector('#pro-call');
+  const cue = root.querySelector('#pro-cue');
+  const abort = root.querySelector('#pro-abort');
+  const start = root.querySelector('#pro-practice');
+  const drafts = new Map();
+  const key = () => team.value + '/' + map.value;
+  team.replaceChildren(...squads.map(s => new Option(s.name, s.name)));
+  function save() {
+    drafts.set(key(), [cue.value, abort.value]);
+    start.disabled = !cue.value.trim() || !abort.value.trim();
+  }
+  cue.oninput = abort.oninput = save;
   function update() {
-    const { available, squad, panels, call } = scout(map.value, team.value);
-    team.replaceChildren(...available.map(s => new Option(s.name, s.name)));
-    team.value = squad.name;
+    for (const option of map.options) {
+      const name = option.value;
+      option.disabled = Boolean(scout(name, team.value).reason);
+      option.textContent = name + (option.disabled ? ' — no ' + team.value + ' sample' : '');
+    }
+    const { squad, panels, call, evidence, threat, reason } = scout(map.value, team.value);
+    root.querySelector('#pro-evidence').textContent = reason || evidence;
+    root.querySelector('#pro-plan').hidden = Boolean(reason);
+    start.disabled = Boolean(reason);
     action.textContent = call;
     chart.replaceChildren();
+    if (reason) return;
+    [cue.value, abort.value] = drafts.get(key()) ?? [
+      'Scout confirms ' + threat + ' at the first angle',
+      'No ' + threat + ' on the scout pass — hold utility',
+    ];
+    save();
     for (const { title, bars, note } of panels) {
       const section = document.createElement('section');
       const heading = document.createElement('h2');
@@ -128,6 +163,6 @@ export function mountBrief(root, rehearse) {
     }
   }
   team.onchange = map.onchange = update;
-  root.querySelector('#pro-practice').onclick = () => rehearse(team.value + ' · ' + map.value + ' — ' + action.textContent);
+  start.onclick = () => rehearse(team.value, map.value, cue.value.trim(), abort.value.trim());
   update();
 }

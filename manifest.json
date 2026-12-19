@@ -2,7 +2,7 @@
   "v": 1,
   "mode": "fiction",
   "seed": 2627,
-  "buildSha256": "2000b52833795464db0eeee44e6873ab7dcea4fa28f0fa213fd98f5e8091e92f",
+  "buildSha256": "460bf8805880dc19b9dee1731611efb63202bd1fbfe47c4c6ae89e418df6e4d2",
   "files": [
     {
       "path": "access.mjs",
@@ -16,8 +16,8 @@
     },
     {
       "path": "brief.mjs",
-      "bytes": 10455,
-      "sha256": "b60f724f28047d29ce153dacc4c6eaf5e8a988e429e9268552ffe76b3f53f6f1"
+      "bytes": 11379,
+      "sha256": "5e106bdb67527f7a11e3f44b0463c6fb6f3f957622295f598c1332c0c2e844d2"
     },
     {
       "path": "camera.mjs",
@@ -31,8 +31,8 @@
     },
     {
       "path": "coach.css",
-      "bytes": 5797,
-      "sha256": "0b6d1a66fd70e6cc76592a6532dc83284494abdcf6050b9682a705463e1a4503"
+      "bytes": 8745,
+      "sha256": "945047bff6035b9fc06db4d474c4f0787eef7fcc6fdb2c42eed5c2a311f43aa3"
     },
     {
       "path": "compare.mjs",
@@ -96,8 +96,8 @@
     },
     {
       "path": "index.html",
-      "bytes": 15380,
-      "sha256": "0404729c552dc7675c574e842f53fe6b374276456503c3aadea6dd0ec749c6db"
+      "bytes": 16419,
+      "sha256": "b902e1f3bcc286c9b184ae46e7fe162007f2d81c6b55db4799f7b2c9b34b460b"
     },
     {
       "path": "main.mjs",
@@ -111,8 +111,8 @@
     },
     {
       "path": "playbook.mjs",
-      "bytes": 5074,
-      "sha256": "bd66656d4d75efd44be397282457121cc320c486af7f548702f91d723b5eae24"
+      "bytes": 7533,
+      "sha256": "6b50d4f9b8e106782b393e6cb02152af15b721968562f5cd80f66f2c69624521"
     },
     {
       "path": "print.css",
@@ -121,8 +121,8 @@
     },
     {
       "path": "pro.mjs",
-      "bytes": 6505,
-      "sha256": "6446157391e1245945ad66d1b68365389167cf23d4a0eef9b01d10572cf88407"
+      "bytes": 8224,
+      "sha256": "d1b7845de2b1c2f8ed603257cf21506aa4a98ebba0389e9871d6f8f28e385413"
     },
     {
       "path": "scene.mjs",
@@ -141,8 +141,8 @@
     },
     {
       "path": "studio.mjs",
-      "bytes": 11877,
-      "sha256": "40d6255e01a86013c5f9ae850e5dd2c2662e92158ce97c73c651e8cc0c1c253c"
+      "bytes": 16704,
+      "sha256": "1002d1325cd651810702ceb72c99d072ed894af4c02ef8e0493133002d93b9e8"
     }
   ]
 }

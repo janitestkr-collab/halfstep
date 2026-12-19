@@ -1,8 +1,9 @@
 import { FICTION_MAPS, clipRayAgainstWorldCm, clipSightConeCm } from './fiction/avenues.mjs';
 import { createCamera } from './camera.mjs';
 import { drawFictionBase } from './footprint.mjs';
-import { mountBrief } from './pro.mjs';
-import { exportBook, floorPoint, markers, parseScrim, place, snapshot, template } from './playbook.mjs';
+import { groupedCalls, renderPlayerSheet } from './brief.mjs';
+import { mountBrief, scout } from './pro.mjs';
+import { counterDrill, entryCheck, exportBook, floorPoint, markers, parseScrim, place, snapshot, template } from './playbook.mjs';
 
 const blue = '#0066CC';
 const ink = '#1D1D1F';
@@ -92,6 +93,55 @@ export function mountCoach(pause) {
   let animation = 0;
   let history = [];
   let sample = true;
+  let calls = [];
+  const entry = el('entry-time');
+  const sheet = el('player-sheet');
+
+  function context() {
+    if (!active.plan) return ['Coach practice · fictional positions and times'];
+    const { source, cue, abort } = active.plan;
+    const { evidence, call } = scout(source, active.team);
+    return [
+      'Observed · ' + active.team + ' / ' + source + ' — ' + evidence,
+      'Coach plan · ' + call,
+      'A · ' + cue + '  /  B · ' + abort,
+      'Fictional positions and timing · ' + entryCheck(active).message,
+    ];
+  }
+
+  function partner(branch) {
+    return rounds.find(r => r.round === active.round.slice(0, -1) + branch &&
+      r.team === active.team && r.plan?.source === active.plan.source);
+  }
+
+  function updateCounter() {
+    el('counter').hidden = !active.plan;
+    if (!active.plan) return;
+    const { threat } = scout(active.plan.source, active.team);
+    const [source, , triggers] = context();
+    el('counter-source').textContent = source;
+    el('counter-cue').textContent = 'Coach drill · fictional positions & times  /  ' + triggers;
+    for (const branch of ['A', 'B']) {
+      const button = el(branch === 'A' ? 'branch-a' : 'branch-b');
+      button.textContent = branch + ' · ' + threat + (branch === 'A' ? ' spotted — displace & enter' : ' absent — save utility');
+      button.setAttribute('aria-pressed', String(active.round.endsWith(branch)));
+      const target = partner(branch);
+      button.disabled = !target;
+      button.onclick = () => selectRound(target, time);
+    }
+    const check = entryCheck(active);
+    entry.disabled = !check.entry;
+    entry.max = Math.max(10, check.entry?.time ?? 0);
+    entry.value = check.entry?.time ?? 0;
+    el('entry-value').textContent = check.entry ? check.entry.time.toFixed(1) + ' s' : '—';
+    el('timing').textContent = check.message;
+    el('timing').classList.toggle('risk', Boolean(check.risk));
+  }
+
+  function refreshRound() {
+    calls = groupedCalls(active.frames);
+    updateCounter();
+  }
 
   function draw() {
     if (!dialog.open || studio.hidden) return;
@@ -117,25 +167,65 @@ export function mountCoach(pause) {
 
   function showBrief(open) {
     brief.hidden = !open;
-    el('brief-toggle').textContent = open ? 'Edit' : 'Brief';
+    el('brief-toggle').textContent = open ? 'Edit' : 'Player sheet';
     el('drill-edit').hidden = open;
     if (!open) return;
-    el('brief-name').textContent = choice.selectedOptions[0].text + ' · ' + el('floor').selectedOptions[0].text;
+    el('copy-status').textContent = '';
+    el('brief-name').textContent = context().join('\n');
     const list = el('brief-list');
     list.replaceChildren();
-    for (const f of active.frames.toSorted((a, b) => a.time - b.time)) {
+    for (const group of calls) {
       const cue = document.createElement('button');
-      cue.textContent = '+' + f.time + 's · ' + f.marker + '  ' + (f.callout || f.x + ', ' + f.y + ' m');
+      cue.textContent = group.text;
       cue.onclick = () => {
         stop();
-        tool.value = f.marker;
-        showBrief(false);
-        seek(f.time);
+        seek(group.time);
       };
       list.append(cue);
     }
-    if (!list.childElementCount) list.textContent = 'Place a marker to build your brief.';
+    if (!list.childElementCount) list.textContent = 'Add a marker callout to build the timeline.';
   }
+
+  function prepareSheet() {
+    stop();
+    const diagram = document.createElement('canvas');
+    diagram.width = 1240;
+    diagram.height = 720;
+    const pen = diagram.getContext('2d');
+    pen.scale(2, 2);
+    const floor = FICTION_MAPS[active.map];
+    const view = createCamera(floor.boundsCm);
+    view.setViewport(620, 360, 12);
+    drawFictionBase(pen, floor, view, 620, 360, { showTitle: false });
+    drawMarks(pen, view, floor, snapshot(active.frames, time), '');
+    const title = choice.selectedOptions[0].text + ' · ' + floor.name + ' · +' + time + 's';
+    const lines = context();
+    if (active.plan) lines.splice(1, 0, active.round.endsWith('A') ? el('branch-a').textContent : el('branch-b').textContent);
+    return renderPlayerSheet(sheet, title, lines, diagram, calls);
+  }
+  window.addEventListener('beforeprint', () => {
+    if (dialog.open && !studio.hidden) prepareSheet();
+  });
+  el('print-sheet').onclick = () => window.print();
+  async function copySheet() {
+    const text = prepareSheet();
+    const status = el('copy-status');
+    try {
+      if (window.ClipboardItem && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([sheet.outerHTML], { type: 'text/html' }),
+        })]);
+        status.textContent = 'Copied · paste into a rich text document for the diagram.';
+      } else {
+        await navigator.clipboard.writeText(text);
+        status.textContent = 'Text copied. Use Print / PDF for the diagram.';
+      }
+    } catch {
+      status.textContent = 'Clipboard unavailable. Use Print / PDF to save the sheet.';
+    }
+  }
+  el('copy-sheet').onclick = () => { void copySheet(); };
 
   function currentPoint() {
     return active.frames.find(f => f.marker === tool.value && f.time === time);
@@ -148,11 +238,10 @@ export function mountCoach(pause) {
     const point = currentPoint();
     if (active.frames.length) call.value = point?.callout ?? '';
     el('remove-point').disabled = !point;
-    el('floor').disabled = active.frames.length > 0;
+    el('floor').disabled = Boolean(active.plan) || active.frames.length > 0;
     el('undo-point').disabled = !history.length;
-    const cue = active.frames.reduce((last, f) =>
-      f.callout && f.time <= time && f.time >= (last?.time ?? -1) ? f : last, null);
-    notice(cue ? '+' + cue.time + 's · ' + cue.callout : 'Select a marker and tap the floor. Drop CSV / JSON here · no upload.');
+    const cue = calls.findLast(group => group.time <= time);
+    notice(cue ? cue.text : 'Select a marker and tap the floor. Drop CSV / JSON here · no upload.');
     draw();
   }
 
@@ -162,6 +251,7 @@ export function mountCoach(pause) {
     choice.replaceChildren(...rounds.map(r => new Option((sample ? 'Sample · ' : '') + r.team + ' / R' + r.round, r.round)));
     choice.value = active.round;
     el('floor').value = active.map;
+    refreshRound();
     showBrief(false);
     call.value = '';
     seek(seconds);
@@ -209,11 +299,20 @@ export function mountCoach(pause) {
   el('coach-close').onclick = () => dialog.close();
   dialog.onclose = stop;
   dialog.onkeydown = dialog.onkeyup = event => event.stopPropagation();
-  mountBrief(dialog, prompt => {
+  mountBrief(dialog, (team, source, cue, abort) => {
     open(true);
-    showBrief(false);
-    addRound(prompt);
-    notice('Practice on a fictional floor. Tap to attach the call to the first marker.');
+    const saved = rounds.find(r => r.team === team && r.plan?.source === source &&
+      r.plan.cue === cue && r.plan.abort === abort && r.round.endsWith('A'));
+    if (saved) return selectRound(saved, 0);
+    remember();
+    const keep = sample ? [] : rounds.filter(r => r.frames.length);
+    let number = 1;
+    while (keep.some(r => r.round === number + 'A' || r.round === number + 'B')) number++;
+    const pair = counterDrill(number, team, source, cue, abort);
+    rounds = [...keep, ...pair];
+    sample = false;
+    tool.value = 'A1';
+    selectRound(pair[0], 0);
   });
 
   for (const [key, label] of Object.entries(markers)) tool.add(new Option(label, key));
@@ -264,8 +363,24 @@ export function mountCoach(pause) {
       sample = false;
       rounds = [active];
       selectRound(active, time);
-    } else seek(time);
+    } else {
+      refreshRound();
+      seek(time);
+    }
   }
+  entry.oninput = () => {
+    const { entry: point } = entryCheck(active);
+    const next = Number(entry.value);
+    if (!point || next === point.time) return;
+    if (active.frames.some(f => f.marker === 'A2' && f.time > 0 && f !== point && f.time <= next)) {
+      entry.value = point.time;
+      return notice('Keep entry before the next A2 move.');
+    }
+    showBrief(false);
+    tool.value = 'A2';
+    commit(active.frames.map(f => f === point ? { ...point, time: next } : f));
+    seek(next);
+  };
   canvas.onclick = event => {
     if (!brief.hidden) return;
     stop();
@@ -326,6 +441,10 @@ export function mountCoach(pause) {
         return;
       }
       const incoming = parseScrim(await file.text(), file.name.split('.').pop().toLowerCase());
+      if (incoming.some(r => r.plan && scout(r.plan.source, r.team).reason)) {
+        notice('No evidence for this squad and map. Check the drill source.');
+        return;
+      }
       remember();
       rounds = incoming;
       sample = false;

@@ -72,7 +72,8 @@ export function parseScrim(text, format) {
   const seen = new Set();
   for (const [i, row] of rows.entries()) {
     const error = 'Row ' + (i + 1) + ' · ';
-    if (!row || !columns.every(k => Object.hasOwn(row, k)) || Object.keys(row).length !== columns.length) {
+    const plan = row?.plan;
+    if (!row || !columns.every(k => Object.hasOwn(row, k)) || Object.keys(row).length !== columns.length + (plan ? 1 : 0)) {
       throw Error(error + 'Use the eight template fields.');
     }
     const { round, team, map, time, marker, x, y, callout } = row;
@@ -88,6 +89,13 @@ export function parseScrim(text, format) {
     if (!floorPoint(map, x, y)) throw Error(error + 'Place the marker on open floor in metres.');
     if (!rounds.has(round)) rounds.set(round, { round, team, map, frames: [] });
     const current = rounds.get(round);
+    if (plan) {
+      if (current.frames.length || !/^\d+[AB]$/.test(round) || map !== 'quarry' ||
+          ![plan.source, plan.cue, plan.abort].every(v => validText(v, 96) && v.trim())) {
+        throw Error(error + 'Check the counter-drill map and cues.');
+      }
+      current.plan = { source: plan.source, cue: plan.cue, abort: plan.abort };
+    }
     if (team !== current.team || map !== current.map) throw Error(error + 'Use one team and map per round.');
     const key = JSON.stringify([round, time, marker]);
     if (seen.has(key)) throw Error(error + 'Duplicate marker at this time.');
@@ -98,8 +106,10 @@ export function parseScrim(text, format) {
 }
 
 export function exportBook(rounds) {
-  const rows = rounds.flatMap(({ round, team, map, frames }) =>
-    frames.map(frame => ({ round, team, map, ...frame })));
+  const rows = rounds.flatMap(({ round, team, map, frames, plan }) =>
+    frames.map((frame, index) => index === 0 && plan
+      ? { round, team, map, ...frame, plan }
+      : { round, team, map, ...frame }));
   if (rounds.some(r => !r.frames.length)) throw Error('Place a marker in each round before export.');
   const json = JSON.stringify(rows);
   parseScrim(json, 'json');
@@ -118,4 +128,49 @@ export function snapshot(frames, time) {
     }
   }
   return visible;
+}
+
+export function counterDrill(number, team, source, cue, abort) {
+  function point(marker, time, x, y, callout = '') {
+    return { marker, time, x, y, callout };
+  }
+  return ['A', 'B'].map(branch => {
+    const spotted = branch === 'A';
+    return {
+      round: number + branch, team, map: 'quarry', plan: { source, cue, abort },
+      frames: [
+        point('D1', 0, 31, 72, 'Defender · play behind West cover'),
+        point('A1', 0, 20, 33, 'Scout · check West'),
+        point('A2', 0, 40, 29, 'Entry · hold the corner'),
+        point('A3', 0, 44, 44, 'Support · wait for scout'),
+        point('A1', 2, 19, 46, spotted ? 'Scout · confirmed' : 'Scout · clear'),
+        ...(spotted ? [
+          point('U', 4, 22, 56, 'Support · displacement lands'),
+          point('Aim', 4, 24, 72),
+          point('D1', 5, 43, 76, 'Defender · fall back'),
+        ] : [
+          point('A3', 2, 40, 49, 'Support · keep utility, cover entry'),
+          point('D1', 4, 24, 68, 'Defender · peek with rifle'),
+        ]),
+        point('A2', spotted ? 5 : 4, 27, 45, spotted ? 'Entry · cross West' : 'Entry · clear with scout'),
+      ],
+    };
+  });
+}
+
+export function entryCheck(round) {
+  const first = marker => round.frames.filter(f => f.marker === marker && (marker !== 'A2' || f.time > 0))
+    .sort((a, b) => a.time - b.time)[0];
+  const entry = first('A2');
+  const utility = first('U');
+  const save = round.round.endsWith('B');
+  if (!entry) return { message: 'Place A2 after 0 s to set entry.' };
+  if (!utility && !save) return { entry, message: 'Missing support landing · place U.', risk: true };
+  const landing = utility?.time ?? 2;
+  const risk = entry.time < landing;
+  const event = utility ? 'support' : 'scout call';
+  const message = risk
+    ? 'Exposed · ' + (landing - entry.time).toFixed(1) + ' s before ' + event
+    : (utility ? 'Support lands at ' + landing + ' s' : 'Save utility · scout at 2 s');
+  return { entry, risk, message };
 }

@@ -233,3 +233,25 @@ export function renderPrintBrief(container, state, scene = null) {
 
   container.append(header, decisionBox, exceptionBox, planBox, weaponBox, vetoBox, scopeBox);
 }
+
+export function groupedCalls(frames) {
+  const groups = new Map();
+  for (const { time, marker, callout } of frames) {
+    if (!callout.trim()) continue;
+    if (!groups.has(time)) groups.set(time, []);
+    groups.get(time).push(marker + ' · ' + callout);
+  }
+  return [...groups].sort(([a], [b]) => a - b)
+    .map(([time, calls]) => ({ time, text: '+' + time + 's   ' + calls.join('   /   ') }));
+}
+
+export function renderPlayerSheet(root, title, lines, diagram, groups) {
+  const image = el('img');
+  image.src = diagram.toDataURL();
+  image.alt = title;
+  image.width = 620;
+  root.replaceChildren(el('h1', '', title), ...lines.map(line => el('p', '', line)), image, el('h2', '', 'Team calls'));
+  for (const { text } of groups) root.append(el('p', 'sheet-call', text));
+  if (!groups.length) root.append(el('p', '', 'No calls recorded.'));
+  return [title, ...lines, ...groups.map(group => group.text)].join('\n');
+}
