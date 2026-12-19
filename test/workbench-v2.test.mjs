@@ -35,6 +35,7 @@ import {
 import { createCamera } from '../web/camera.mjs';
 import { createCadCanvas } from '../web/canvas.mjs';
 import { renderPrintBrief } from '../web/brief.mjs';
+import { renderAtlasCalloutCard } from '../web/controls.mjs';
 import { createFictionAdapter } from '../web/adapters/fiction.mjs';
 import { FICTION_MAPS } from '../fiction/avenues.mjs';
 
@@ -950,13 +951,17 @@ test('W10: guards stale out-of-order responses across identical-digest option to
   assertPurged(store2);
 });
 
-function collectBriefText(state, scene = null) {
+function renderFakeDomText(tag, renderFn) {
   const prevDoc = globalThis.document;
-  const makeNode = (tag) => ({
-    tag,
+  const makeNode = (t) => ({
+    tag: t,
     className: '',
     textContent: '',
+    dataset: {},
+    classList: { add() {}, remove() {}, toggle() {} },
     children: [],
+    addEventListener() {},
+    setAttribute() {},
     append(...nodes) {
       this.children.push(...nodes);
     },
@@ -968,12 +973,20 @@ function collectBriefText(state, scene = null) {
   const flatten = (n) => [n.textContent, ...n.children.flatMap(flatten)].filter(Boolean).join('\n');
   globalThis.document = { createElement: makeNode };
   try {
-    const root = makeNode('section');
-    renderPrintBrief(root, state, scene);
+    const root = makeNode(tag);
+    renderFn(root);
     return flatten(root);
   } finally {
     globalThis.document = prevDoc;
   }
+}
+
+function collectBriefText(state, scene = null) {
+  return renderFakeDomText('section', (root) => renderPrintBrief(root, state, scene));
+}
+
+function collectAtlasCardText(state, mark) {
+  return renderFakeDomText('aside', (root) => renderAtlasCalloutCard(root, state, state.view, mark));
 }
 
 function createRecordingCanvas(width = 1200, height = 700) {
@@ -1191,4 +1204,61 @@ test('W13: P1-3 Foundry & Harbor print brief and callout copy never leak West Cu
   assert.equal(localStore.state.view?.query?.map, 'foundry');
   assert.ok(localStore.state.activeReplay?.round?.key, 'Active replay must finish loading');
   assert.equal(localStore.state.error, null);
+});
+
+test('W14: Scan Dart filter with zero origin marks withholds entry directive and forward holderRound stats across Quarry, Foundry, and Harbor', async () => {
+  const adapter = createFictionAdapter(2627);
+  const store = createWorkbenchState(adapter);
+  await store.refresh('boot');
+
+  for (const mapId of ['quarry', 'foundry', 'canal']) {
+    await store.updateQuery({
+      map: mapId,
+      layer: 'origin',
+      phase: 'prep',
+      abilities: ['scan-dart'],
+      weapons: [],
+    });
+
+    const { view } = store.state;
+    assert.equal(view.call, null, `${mapId} Scan Dart must have null call`);
+    assert.equal(view.marks.some((m) => m.kind === 'origin'), false, `${mapId} Scan Dart must have 0 origin marks`);
+    assert.equal(view.marks.some((m) => m.kind === 'forward'), true, `${mapId} still carries unrelated forward mark in view`);
+    assert.equal(store.state.selectedMarkKey, null, `${mapId} selectedMarkKey must not fall back to forward mark`);
+    assert.equal(store.getSelectedMark(), null, `${mapId} getSelectedMark() must be null`);
+    assert.equal(store.state.activeReplay, null, `${mapId} must not bind forward replay as Scan Dart evidence`);
+    assert.equal(store.state.compareReplay, null, `${mapId} must not bind forward compare replay as Scan Dart exception`);
+
+    const scene = store.getScene();
+    assert.equal(scene.hasComparePair, false, `${mapId} scene must not expose forward compare pair`);
+    assert.equal(scene.aggregateLabel, '0 eligible rounds', `${mapId} aggregateLabel must not report forward holderRound count`);
+
+    const callout = resolveCalloutCopy(store.state, view, store.getSelectedMark());
+    assert.equal(callout.action, 'Review supporting clips before committing utility');
+    assert.doesNotMatch(callout.action, /Clear .+ before entry/);
+
+    // Direct card render (both with null mark and even if a mismatched forward mark were passed)
+    for (const candidateMark of [store.getSelectedMark(), view.marks.find((m) => m.kind === 'forward')]) {
+      const cardText = collectAtlasCardText(store.state, candidateMark);
+      assert.match(cardText, /No eligible rounds/);
+      assert.match(cardText, /No Scan Dart origin observations in this filter\./);
+      assert.doesNotMatch(cardText, /Clear .+ before entry/);
+      assert.doesNotMatch(cardText, /\b8\/10\b|\b2\/3\b|West Cut|Kiln Walk|Lock Gate/);
+    }
+
+    // Print brief withholds entry callout, denominator, and forward compare pair
+    const briefText = collectBriefText(store.state, scene);
+    const primarySection = briefText.split('Rehearsal Plan and Assumptions')[0];
+    assert.match(primarySection, /Review supporting clips before committing utility/);
+    assert.match(primarySection, /Denominator: — \(no eligible rounds in current filter\)\./);
+    assert.match(primarySection, /No comparable exception in this filter\./);
+    assert.doesNotMatch(primarySection, /Clear .+ before entry/);
+    assert.doesNotMatch(primarySection, /\b8\/10\b|\b2\/3\b|Supporting evidence: Round/);
+  }
+
+  // Clearing most restrictive filter relaxes Scan Dart ability and restores origin marks
+  await store.updateQuery({ map: 'quarry', layer: 'origin', phase: 'prep', abilities: ['scan-dart'], weapons: [] });
+  await store.clearMostRestrictiveFilter();
+  assert.deepEqual(store.state.query.abilities, []);
+  assert.equal(store.getSelectedMark()?.kind, 'origin');
 });

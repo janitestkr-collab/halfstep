@@ -95,6 +95,40 @@ export function getMarkRoundRole(mark, roundKey) {
 }
 
 /**
+ * Check whether a mark's kind matches the active v1 query layer.
+ * @param {any} mark
+ * @param {string | null | undefined} layer
+ * @returns {boolean}
+ */
+export function matchesLayerMark(mark, layer) {
+  if (!mark) return false;
+  if (layer === 'hold') {
+    return mark.kind === 'forward' || mark.kind === 'deep' || mark.kind === 'hold' || mark.kind === 'mixed' || mark.kind === 'pixel';
+  }
+  if (layer === 'contact') return mark.kind === 'contact';
+  if (layer === 'estimate') return mark.kind === 'estimate' || mark.kind === 'impact';
+  return mark.kind === 'origin' || mark.kind === 'fan';
+}
+
+/**
+ * Select the active mark strictly matching the requested query layer (never falling
+ * back to a different-kind mark when the layer has zero matching marks).
+ * @param {any} view
+ * @param {string | null | undefined} selectedMarkKey
+ * @param {string | null | undefined} [layer]
+ * @returns {any | null}
+ */
+export function selectLayerMark(view, selectedMarkKey, layer = null) {
+  const marks = view?.marks;
+  if (!Array.isArray(marks) || marks.length === 0) return null;
+  const targetLayer = layer ?? view?.query?.layer ?? 'origin';
+  const existing = selectedMarkKey
+    ? marks.find((m) => m.key === selectedMarkKey && matchesLayerMark(m, targetLayer))
+    : null;
+  return existing ?? marks.find((m) => matchesLayerMark(m, targetLayer)) ?? null;
+}
+
+/**
  * Validate and classify an active/compare replay pair against the active mark.
  * Only pairs two rounds when their keys differ AND one is supporting evidence while the other is an exception.
  *
@@ -150,7 +184,7 @@ export function resolveLocationName(mode, mapId, mark = null) {
     return displayMapName(mode, mapId) || 'Active cell';
   }
   const cell = mark?.cell;
-  const isHold = mark?.kind === 'forward' || mark?.kind === 'deep' || mark?.kind === 'mixed' || mark?.kind === 'pixel';
+  const isHold = matchesLayerMark(mark, 'hold');
   if (mapId === 'quarry') {
     if (cell && cell[0] === 2 && (cell[1] === 5 || cell[1] === 4)) return 'West Cut';
     if (cell && cell[0] >= 8 && cell[1] >= 6) return 'A Site';
@@ -184,30 +218,17 @@ export function resolveCalloutCopy(state, view = state?.view, mark = null) {
   const mapId = state?.query?.map ?? view?.query?.map ?? '';
   const layer = state?.query?.layer ?? view?.query?.layer ?? 'origin';
   const marks = Array.isArray(view?.marks) ? view.marks : [];
-  const selectedMark = mark
-    ?? marks.find((m) => m.key === state?.selectedMarkKey)
-    ?? marks[0]
-    ?? null;
-  const originMarks = marks.filter((m) => m.kind === 'origin');
-  const isTopTie = originMarks.length >= 2
-    && originMarks[0].stat.hits > 0
-    && originMarks[0].stat.hits === originMarks[1].stat.hits
-    && (!selectedMark || selectedMark.key === originMarks[0].key || selectedMark.key === originMarks[1].key);
+  const selectedMark = (mark && matchesLayerMark(mark, layer))
+    ? mark
+    : selectLayerMark(view, state?.selectedMarkKey, layer);
   const locationName = resolveLocationName(mode, mapId, selectedMark);
-  const tiedLocations = isTopTie
-    ? [
-        resolveLocationName(mode, mapId, originMarks[0]),
-        resolveLocationName(mode, mapId, originMarks[1]),
-      ]
-    : [];
-
   const primaryLaneName = mode === 'fiction'
     ? (mapId === 'quarry' ? 'West Cut' : mapId === 'foundry' ? 'Kiln Walk' : mapId === 'canal' ? 'Lock Gate' : (displayMapName(mode, mapId) || 'lane'))
     : (displayMapName(mode, mapId) || 'lane');
   const drillSummaryB = `Changed conditions: deep hold, ${primaryLaneName} smoke, earlier flash (scripted pair).`;
-
   const rawAction = view?.call?.action ?? null;
   const rule = view?.call?.rule ?? null;
+  const withheldAction = 'Review supporting clips before committing utility';
 
   if (!view || !selectedMark) {
     return {
@@ -215,18 +236,32 @@ export function resolveCalloutCopy(state, view = state?.view, mark = null) {
       primaryLaneName,
       isTopTie: false,
       tiedLocations: [],
-      action: rawAction ?? 'Review supporting clips before committing utility',
+      action: (rule === 'comp-utility-missing' || rawAction === 'No matching utility in this comp')
+        ? 'No matching utility in this comp'
+        : withheldAction,
       drillSummaryB,
     };
   }
 
-  if (mode !== 'fiction') {
+  const originMarks = marks.filter((m) => m.kind === 'origin');
+  const isTopTie = originMarks.length >= 2
+    && originMarks[0].stat.hits > 0
+    && originMarks[0].stat.hits === originMarks[1].stat.hits
+    && (selectedMark.key === originMarks[0].key || selectedMark.key === originMarks[1].key);
+  const tiedLocations = isTopTie
+    ? [
+        resolveLocationName(mode, mapId, originMarks[0]),
+        resolveLocationName(mode, mapId, originMarks[1]),
+      ]
+    : [];
+
+  if (mode !== 'fiction' || !view.call) {
     return {
       locationName,
       primaryLaneName,
       isTopTie,
       tiedLocations,
-      action: rawAction ?? 'Review supporting clips before committing utility',
+      action: rawAction ?? withheldAction,
       drillSummaryB,
     };
   }
@@ -235,17 +270,15 @@ export function resolveCalloutCopy(state, view = state?.view, mark = null) {
   if (rule === 'comp-utility-missing' || rawAction === 'No matching utility in this comp') {
     action = 'No matching utility in this comp';
   } else if (layer === 'hold') {
-    const holdMark = marks.find((m) => m.kind === 'forward' || m.kind === 'deep' || m.kind === 'mixed' || m.kind === 'pixel') ?? selectedMark;
-    const holdLane = resolveLocationName(mode, mapId, holdMark);
     if (state?.selfScout || rule === 'self-scout-forward-hold') {
       action = 'Vary early forward hold timing after first repetition';
     } else if (typeof rawAction === 'string' && rawAction.toLowerCase().includes('recon')) {
-      action = `Rehearse recon sweep before ${holdLane} contact`;
+      action = `Rehearse recon sweep before ${locationName} contact`;
     } else {
-      action = `Hold flash before ${holdLane} contact`;
+      action = `Hold flash before ${locationName} contact`;
     }
   } else {
-    const isPrimaryMark = !originMarks[0] || originMarks[0].key === selectedMark.key;
+    const isPrimaryMark = Boolean(originMarks[0] && originMarks[0].key === selectedMark.key);
     if (isTopTie) {
       const [locA, locB] = tiedLocations;
       if (state?.selfScout || rule === 'self-scout-prep-origin') {
@@ -821,11 +854,11 @@ export function checkDrillCompatibility(state, adapter) {
   return { eligible: queryCheck.ok, reason: queryCheck.reason };
 }
 
-function buildAggregateLabel(view, selectedMarkKey) {
+function buildAggregateLabel(view, selectedMarkKey, layer = null) {
   if (!view || !Array.isArray(view.marks) || view.marks.length === 0) {
     return '0 eligible rounds';
   }
-  const mark = view.marks.find((m) => m.key === selectedMarkKey) ?? view.marks[0];
+  const mark = selectLayerMark(view, selectedMarkKey, layer);
   const eligible = mark?.stat?.eligible ?? 0;
   return `${eligible} eligible rounds`;
 }
@@ -866,7 +899,7 @@ export function resolveScene(state, adapter) {
     hasComparePair: false,
     clipLabel: '',
     pairedClipLabel: null,
-    aggregateLabel: buildAggregateLabel(state?.view, state?.selectedMarkKey),
+    aggregateLabel: buildAggregateLabel(state?.view, state?.selectedMarkKey, layer),
     fallbackReason,
   });
 
@@ -921,7 +954,7 @@ export function resolveScene(state, adapter) {
         hasComparePair: Boolean(pairedDrill?.round && pairedDrill.round.key !== primaryDrill.round.key),
         clipLabel: variant === 'b' ? '5v5 drill B' : '5v5 drill A',
         pairedClipLabel: variant === 'b' ? '5v5 drill A' : '5v5 drill B',
-        aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey),
+        aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey, layer),
         fallbackReason: null,
       };
     }
@@ -931,7 +964,7 @@ export function resolveScene(state, adapter) {
   }
 
   // Fallback to verified evidence replay
-  const activeMark = state.view.marks.find((m) => m.key === state.selectedMarkKey) ?? state.view.marks[0] ?? null;
+  const activeMark = selectLayerMark(state.view, state.selectedMarkKey, layer);
   const pair = resolveEvidencePair(activeMark, state.activeReplay, state.compareReplay);
   const primaryRound = pair.primaryRound;
   const pairedRound = pair.hasPair ? pair.pairedRound : null;
@@ -978,7 +1011,7 @@ export function resolveScene(state, adapter) {
     hasComparePair: pair.hasPair,
     clipLabel: `Evidence R${primaryRound.number}`,
     pairedClipLabel: pairedRound ? `Evidence R${pairedRound.number}` : null,
-    aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey),
+    aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey, layer),
     fallbackReason,
   };
 }

@@ -12,6 +12,7 @@ import {
   planWindow,
   resolveCalloutCopy,
   resolveEvidencePair,
+  selectLayerMark,
 } from './scene.mjs';
 
 function el(tag, className, text) {
@@ -68,7 +69,7 @@ export function renderPrintBrief(container, state, scene = null) {
   const sideLabel = formatSideLabel(state.query?.sides);
   const modeLabel = state.selfScout ? 'Self-Scout' : 'Opponent Prep';
 
-  const mark = view.marks.find((m) => m.key === state.selectedMarkKey) ?? view.marks[0] ?? null;
+  const mark = selectLayerMark(view, state.selectedMarkKey, state.query?.layer);
   const defaultWeapon = isFiction ? 'long-rifle' : 'operator';
   const weaponId = state.query?.weapons?.[0] || defaultWeapon;
   const weapon = view.profiles.find((p) => p.id === weaponId) ?? view.profiles[0] ?? null;
@@ -117,7 +118,7 @@ export function renderPrintBrief(container, state, scene = null) {
     pairText = `Supporting evidence: Round ${pair.evidenceRound.number} | No comparable exception in this filter.`;
   } else if (pair.exceptionRound?.number != null) {
     pairText = `Comparable exception: Round ${pair.exceptionRound.number} | No comparable supporting evidence in this filter.`;
-  } else if (state.activeReplay?.round?.number != null) {
+  } else if (mark && state.activeReplay?.round?.number != null) {
     pairText = `Selected round: Round ${state.activeReplay.round.number} | No comparable exception in this filter.`;
   } else {
     pairText = 'No comparable exception in this filter.';

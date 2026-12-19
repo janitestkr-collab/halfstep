@@ -15,6 +15,7 @@ import {
   resolveScene,
   getMarkRoundRole,
   resolveEvidencePair,
+  selectLayerMark,
 } from './scene.mjs';
 
 const VALID_LENSES = new Set(['atlas', 'weapon', 'replay', 'prep']);
@@ -364,16 +365,6 @@ export function createWorkbenchState(adapter) {
     return null;
   }
 
-  function matchesPreferredLayer(mark, layer) {
-    if (!mark) return false;
-    if (layer === 'hold') {
-      return mark.kind === 'forward' || mark.kind === 'deep' || mark.kind === 'mixed' || mark.kind === 'pixel';
-    }
-    if (layer === 'contact') return mark.kind === 'contact';
-    if (layer === 'estimate') return mark.kind === 'estimate' || mark.kind === 'impact';
-    return mark.kind === 'origin' || mark.kind === 'fan';
-  }
-
   async function refresh(reason = 'query') {
     if (expired) return null;
     const myRev = ++revision;
@@ -411,13 +402,7 @@ export function createWorkbenchState(adapter) {
         return null;
       }
 
-      const existingMark = view.marks.find(
-        (m) => m.key === state.selectedMarkKey && matchesPreferredLayer(m, state.query.layer)
-      );
-      const nextMark = existingMark
-        ?? view.marks.find((m) => matchesPreferredLayer(m, state.query.layer))
-        ?? view.marks[0]
-        ?? null;
+      const nextMark = selectLayerMark(view, state.selectedMarkKey, state.query.layer);
 
       const primaryRef = nextMark?.evidence?.[0] ?? null;
       const exceptionRef = nextMark?.exceptions?.[0] ?? null;
@@ -636,7 +621,7 @@ export function createWorkbenchState(adapter) {
       const viewRev = state.view.revision;
       const expectedDigest = state.view.digest;
       const expectedOptionsKey = computeOptionsKey();
-      const mark = state.view.marks.find((m) => m.key === state.selectedMarkKey) ?? state.view.marks[0] ?? null;
+      const mark = selectLayerMark(state.view, state.selectedMarkKey, state.query.layer);
       const pickedRole = getMarkRoundRole(mark, roundKey);
       const ref = { round: roundKey, subject: null, event: null, ms: 0, ordinal: 0 };
 
@@ -788,6 +773,7 @@ export function createWorkbenchState(adapter) {
       if (base.samePlayer) relaxations.push({ label: 'same-player', patch: { samePlayer: false } });
       if (base.players.length > 0) relaxations.push({ label: 'player', patch: { players: [] } });
       if (base.agents.length > 0) relaxations.push({ label: 'agent', patch: { agents: [] } });
+      if (base.abilities.length > 0) relaxations.push({ label: 'ability', patch: { abilities: [] } });
       if (base.weapons.length > 0) relaxations.push({ label: 'weapon', patch: { weapons: [] } });
       if (base.sides.length > 0 && base.sides[0] !== 'defender') relaxations.push({ label: 'side', patch: { sides: ['defender'] } });
       if (base.patches.length > 0) relaxations.push({ label: 'patch', patch: { patches: [] } });
@@ -811,7 +797,7 @@ export function createWorkbenchState(adapter) {
           probe = null;
         }
         if (expired) return;
-        if (probe && probe.marks.length > 0) {
+        if (probe && selectLayerMark(probe, null, candidate.layer)) {
           chosen = { query: candidate, label: r.label };
           break;
         }
@@ -982,7 +968,7 @@ export function createWorkbenchState(adapter) {
     },
 
     getSelectedMark() {
-      return state.view?.marks.find((m) => m.key === state.selectedMarkKey) ?? state.view?.marks[0] ?? null;
+      return selectLayerMark(state.view, state.selectedMarkKey, state.query.layer);
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   alignLeadMs,
   resolveScene,
   resolveCalloutCopy,
+  matchesLayerMark,
 } from './scene.mjs';
 import { renderPrintBrief } from './brief.mjs';
 
@@ -296,6 +297,115 @@ function buildCreditStepCurveSvg(creditBins, { showOpThreshold, budgetSlider }) 
   }
 
   return svg;
+}
+
+/**
+ * Render the Utility Atlas callout card (or honest empty/zero-origin fallback when
+ * no layer-matching mark exists). Exported for direct unit regression coverage.
+ *
+ * @param {any} card
+ * @param {any} state
+ * @param {any} view
+ * @param {any} mark
+ * @param {{
+ *   mobileSheetOpen?: boolean,
+ *   onClearFilter?: () => void,
+ *   onWatchRound?: () => void,
+ *   onEvidence?: (btn: any) => void,
+ *   onToggleMobile?: () => void,
+ * }} [handlers]
+ */
+export function renderAtlasCalloutCard(card, state, view, mark, handlers = {}) {
+  const activeMark = mark && matchesLayerMark(mark, state.query?.layer) ? mark : null;
+  const activeAb = state.query?.abilities?.[0];
+  const abLabel = activeAb ? (ABILITY_SHORT_LABELS[activeAb] ?? activeAb) : '';
+
+  if (!activeMark) {
+    card.classList.add('is-panel-mode');
+    const caption = abLabel && Array.isArray(view?.marks) && view.marks.length > 0
+      ? `No ${abLabel} origin observations in this filter.`
+      : 'No rounds matched this combination of filters.';
+    card.append(
+      el('h2', 'card-action', 'No eligible rounds'),
+      el('p', 'card-caption', caption)
+    );
+    const clearBtn = el('button', 'btn-primary', 'Clear most restrictive filter');
+    clearBtn.type = 'button';
+    clearBtn.addEventListener('click', () => {
+      handlers.onClearFilter?.();
+    });
+    card.append(clearBtn);
+    return;
+  }
+
+  const callout = resolveCalloutCopy(state, view, activeMark);
+  const locName = callout.locationName;
+  const kickerText = abLabel ? `${locName} \u00B7 ${abLabel}` : locName;
+  const isTopTie = callout.isTopTie;
+
+  const eligible = activeMark.stat.eligible;
+  const ratioText = eligible > 0 ? `${activeMark.stat.hits}/${eligible}` : '—';
+  const pctText = eligible > 0
+    ? (isTopTie ? `Tied \u00B7 ${activeMark.stat.hits}/${eligible} each` : `${Math.round((activeMark.stat.hits / eligible) * 100)}%`)
+    : 'no eligible rounds';
+  const callText = callout.action;
+
+  const headline = el('div', 'stat-headline');
+  if (isTopTie) {
+    headline.append(
+      el('strong', 'stat-figure', ratioText),
+      el('span', 'stat-unit', `Tied \u00B7 ${activeMark.stat.hits}/${eligible} each`)
+    );
+  } else {
+    headline.append(
+      el('strong', 'stat-figure', ratioText),
+      el('span', eligible > 0 ? 'stat-pct' : 'stat-unit', pctText)
+    );
+  }
+
+  const actions = el('div', 'callout-actions');
+  const watchBtn = el('button', 'btn-primary', 'Watch round');
+  watchBtn.type = 'button';
+  watchBtn.id = 'btn-watch-round';
+  watchBtn.dataset.focusId = 'card-watch-round';
+  watchBtn.addEventListener('click', () => {
+    handlers.onWatchRound?.();
+  });
+
+  const evBtn = el('button', 'btn-quiet', 'Evidence');
+  evBtn.type = 'button';
+  evBtn.dataset.focusId = 'card-evidence';
+  evBtn.addEventListener('click', () => {
+    handlers.onEvidence?.(evBtn);
+  });
+
+  const mobileMore = el('button', 'btn-subtle mobile-only-inline', handlers.mobileSheetOpen ? 'Hide' : 'More');
+  mobileMore.type = 'button';
+  mobileMore.addEventListener('click', () => {
+    handlers.onToggleMobile?.();
+  });
+
+  actions.append(watchBtn, evBtn, mobileMore);
+
+  // Compact borderless margin callout (<= 248x112 on desktop)
+  card.append(
+    el('p', 'callout-kicker', kickerText),
+    headline,
+    el('h2', 'card-action', callText),
+    actions
+  );
+
+  if (handlers.mobileSheetOpen) {
+    const isFiction = state.mode === 'fiction';
+    card.classList.add('is-sheet-open');
+    card.append(
+      el(
+        'p',
+        'card-caption',
+        `${activeMark.stat.observed} observed, ${activeMark.stat.unknown} unknown across ${activeMark.stat.series} series (${isFiction ? 'Synthetic example' : 'Local licensed'}).`
+      )
+    );
+  }
 }
 
 /**
@@ -700,91 +810,20 @@ export function createControls({
   }
 
   function renderAtlasCallout(card, state, view, mark) {
-    const isFiction = state.mode === 'fiction';
-
-    if (!mark) {
-      card.classList.add('is-panel-mode');
-      card.append(
-        el('h2', 'card-action', 'No eligible rounds'),
-        el('p', 'card-caption', 'No rounds matched this combination of filters.')
-      );
-      const clearBtn = el('button', 'btn-primary', 'Clear most restrictive filter');
-      clearBtn.type = 'button';
-      clearBtn.addEventListener('click', () => {
+    renderAtlasCalloutCard(card, state, view, mark, {
+      mobileSheetOpen: ui.mobileSheetOpen,
+      onClearFilter: () => {
         void store.clearMostRestrictiveFilter();
-      });
-      card.append(clearBtn);
-      return;
-    }
-
-    const callout = resolveCalloutCopy(state, view, mark);
-    const locName = callout.locationName;
-    const activeAb = state.query.abilities[0];
-    const abLabel = activeAb ? (ABILITY_SHORT_LABELS[activeAb] ?? activeAb) : '';
-    const kickerText = abLabel ? `${locName} \u00B7 ${abLabel}` : locName;
-    const isTopTie = callout.isTopTie;
-
-    const eligible = mark.stat.eligible;
-    const ratioText = eligible > 0 ? `${mark.stat.hits}/${eligible}` : '—';
-    const pctText = eligible > 0
-      ? (isTopTie ? `Tied \u00B7 ${mark.stat.hits}/${eligible} each` : `${Math.round((mark.stat.hits / eligible) * 100)}%`)
-      : 'no eligible rounds';
-    const callText = callout.action;
-
-    const headline = el('div', 'stat-headline');
-    if (isTopTie) {
-      headline.append(
-        el('strong', 'stat-figure', ratioText),
-        el('span', 'stat-unit', `Tied \u00B7 ${mark.stat.hits}/${eligible} each`)
-      );
-    } else {
-      headline.append(
-        el('strong', 'stat-figure', ratioText),
-        el('span', eligible > 0 ? 'stat-pct' : 'stat-unit', pctText)
-      );
-    }
-
-    const actions = el('div', 'callout-actions');
-    const watchBtn = el('button', 'btn-primary', 'Watch round');
-    watchBtn.type = 'button';
-    watchBtn.id = 'btn-watch-round';
-    watchBtn.dataset.focusId = 'card-watch-round';
-    watchBtn.addEventListener('click', () => {
-      void handleWatchRound();
+      },
+      onWatchRound: () => {
+        void handleWatchRound();
+      },
+      onEvidence: (btn) => toggleInspect(true, 'evidence', btn),
+      onToggleMobile: () => {
+        ui.mobileSheetOpen = !ui.mobileSheetOpen;
+        renderInspectorCard(store.state, ui.lastScene);
+      },
     });
-
-    const evBtn = el('button', 'btn-quiet', 'Evidence');
-    evBtn.type = 'button';
-    evBtn.dataset.focusId = 'card-evidence';
-    evBtn.addEventListener('click', () => toggleInspect(true, 'evidence', evBtn));
-
-    const mobileMore = el('button', 'btn-subtle mobile-only-inline', ui.mobileSheetOpen ? 'Hide' : 'More');
-    mobileMore.type = 'button';
-    mobileMore.addEventListener('click', () => {
-      ui.mobileSheetOpen = !ui.mobileSheetOpen;
-      renderInspectorCard(store.state, ui.lastScene);
-    });
-
-    actions.append(watchBtn, evBtn, mobileMore);
-
-    // Compact borderless margin callout (<= 248x112 on desktop)
-    card.append(
-      el('p', 'callout-kicker', kickerText),
-      headline,
-      el('h2', 'card-action', callText),
-      actions
-    );
-
-    if (ui.mobileSheetOpen) {
-      card.classList.add('is-sheet-open');
-      card.append(
-        el(
-          'p',
-          'card-caption',
-          `${mark.stat.observed} observed, ${mark.stat.unknown} unknown across ${mark.stat.series} series (${isFiction ? 'Synthetic example' : 'Local licensed'}).`
-        )
-      );
-    }
   }
 
   function createPanelHeader(kickerText, closeLabel = 'Close', onClose = null) {
