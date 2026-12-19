@@ -15,6 +15,7 @@ import {
   resolveCalloutCopy,
   matchesLayerMark,
 } from './scene.mjs';
+import { reconcileSubView } from './state.mjs';
 import { renderPrintBrief } from './brief.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -660,6 +661,13 @@ export function createControls({
     if (dom.fObservedOnly) dom.fObservedOnly.checked = state.observedOnly;
   }
 
+  function resetLocalUi() {
+    ui.subView = 'heatmap';
+    ui.impactMode = 'geometry';
+    ui.calibrationN = 39;
+    ui.mobileSheetOpen = false;
+  }
+
   function updateCalibrationState() {
     const isCalibrated = store.state.mode === 'fiction' && ui.subView === 'impact-qa' && ui.impactMode === 'calibrated';
     const demo = isCalibrated ? (adapter.getCalibrationDemo?.(ui.calibrationN) ?? null) : null;
@@ -683,16 +691,15 @@ export function createControls({
     ui.subView = targetSub;
     ui.mobileSheetOpen = targetSub !== 'heatmap';
 
-    if (typeof store.setLens === 'function') {
-      store.setLens(lens);
-    } else {
-      store.setLocalUi({ lens }, 'lens');
-    }
-
     if (lens === 'atlas' && targetSub === 'impact-qa') {
       ui.impactMode = store.state.mode === 'local' ? 'withheld' : ui.impactMode;
       if (store.state.query.layer !== 'estimate') {
-        await store.updateQuery({ layer: 'estimate', phase: null, weapons: [] });
+        await store.updateQuery(
+          { layer: 'estimate', phase: null, weapons: [] },
+          { uiPatch: { lens: 'atlas', uiSubView: 'impact-qa' } }
+        );
+      } else {
+        store.setLocalUi({ lens: 'atlas', uiSubView: 'impact-qa' }, 'lens');
       }
       if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
         if (store.state.mode === 'fiction' && ui.impactMode === 'geometry') {
@@ -704,16 +711,16 @@ export function createControls({
       return;
     }
 
-    if (store.state.calibrationDemo != null) {
-      store.setLocalUi({ calibrationDemo: null }, 'calibration');
-    }
+    const clearCal = store.state.calibrationDemo != null ? { calibrationDemo: null } : {};
 
     if (lens === 'atlas') {
       if (store.state.query.layer !== 'origin') {
-        await store.updateQuery({ layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities });
+        await store.updateQuery(
+          { layer: 'origin', phase: 'prep', weapons: [], abilities: defaultAbilities },
+          { uiPatch: { lens: 'atlas', uiSubView: 'heatmap', ...clearCal } }
+        );
       } else {
-        syncLensHighlights(store.state);
-        renderInspectorCard(store.state, ui.lastScene);
+        store.setLocalUi({ lens: 'atlas', uiSubView: 'heatmap', ...clearCal }, 'lens');
       }
       if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
         const scene = getActiveScene(store.state);
@@ -726,10 +733,12 @@ export function createControls({
     if (lens === 'weapon') {
       const targetWeapon = store.state.query.weapons[0] || defaultWeapon;
       if (store.state.query.layer !== 'hold' || store.state.query.weapons[0] !== targetWeapon) {
-        await store.updateQuery({ layer: 'hold', phase: null, weapons: [targetWeapon] });
+        await store.updateQuery(
+          { layer: 'hold', phase: null, weapons: [targetWeapon] },
+          { uiPatch: { lens: 'weapon', uiSubView: targetSub, ...clearCal } }
+        );
       } else {
-        syncLensHighlights(store.state);
-        renderInspectorCard(store.state, ui.lastScene);
+        store.setLocalUi({ lens: 'weapon', uiSubView: targetSub, ...clearCal }, 'lens');
       }
       if (!store.state.expired && store.state.error?.code !== 'EXPIRED') {
         const scene = getActiveScene(store.state);
@@ -740,20 +749,16 @@ export function createControls({
     }
 
     if (lens === 'replay') {
+      store.setLocalUi({ lens: 'replay', uiSubView: targetSub, ...clearCal }, 'lens');
       if (targetSub === 'drill-5v5' && store.state.mode === 'fiction') {
         store.setSource?.('drill');
       }
-      syncLensHighlights(store.state);
-      renderInspectorCard(store.state, ui.lastScene);
       access.announce('Switched to Round Replay and Compare.');
       return;
     }
 
     if (lens === 'prep') {
-      store.setLocalUi({}, 'subview');
-      syncLensHighlights(store.state);
-      renderInspectorCard(store.state, ui.lastScene);
-      renderTimeline(store.state, cursor.getState(), ui.lastScene);
+      store.setLocalUi({ lens: 'prep', uiSubView: targetSub, ...clearCal }, 'subview');
       access.announce(targetSub === 'veto' ? 'Switched to Bo3 and Bo5 map prep.' : 'Switched to Anti-Strat Rehearsal.');
     }
   }
@@ -774,8 +779,10 @@ export function createControls({
 
     if (isDefaultQuarry || state.mode === 'local') {
       ui.subView = 'windows';
-      store.setLens?.('weapon');
-      await store.updateQuery({ layer: 'hold', phase: null, weapons: [defaultWeapon] });
+      await store.updateQuery(
+        { layer: 'hold', phase: null, weapons: [defaultWeapon] },
+        { uiPatch: { lens: 'weapon', uiSubView: 'windows' } }
+      );
       if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
       const updatedMark = store.getSelectedMark();
       const targetMs = isDefaultQuarry
@@ -862,8 +869,6 @@ export function createControls({
     card.classList.add('is-panel-mode');
     const isFiction = state.mode === 'fiction';
     card.append(createPanelHeader('Impact QA', 'Done', () => {
-      ui.subView = 'heatmap';
-      ui.mobileSheetOpen = false;
       void activateLens('atlas', 'heatmap');
     }));
 
@@ -1038,8 +1043,7 @@ export function createControls({
       btn.setAttribute('aria-pressed', String(active));
       btn.addEventListener('click', () => {
         ui.subView = s.id;
-        syncLensHighlights(store.state);
-        renderInspectorCard(store.state, ui.lastScene);
+        store.setLocalUi({ uiSubView: s.id }, 'subview');
       });
       subRow.append(btn);
     }
@@ -2410,7 +2414,7 @@ export function createControls({
         || (sub === 'heatmap' && activeLens === 'atlas' && state.query.layer === 'origin' && ui.subView === 'heatmap')
         || (sub === 'hold-space' && hasComparePair && state.compareActive)
         || (sub === 'drill-5v5' && state.source === 'drill' && activeLens === 'replay')
-        || (sub === ui.subView && sub !== 'heatmap' && sub !== 'impact-qa')
+        || (sub === ui.subView && sub !== 'heatmap' && sub !== 'impact-qa' && sub !== 'drill-5v5' && sub !== 'hold-space')
       );
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
@@ -2452,10 +2456,7 @@ export function createControls({
       cancelAnimationFrame(ui.leadRafId);
       ui.leadRafId = null;
     }
-    ui.subView = 'heatmap';
-    ui.impactMode = 'geometry';
-    ui.calibrationN = 39;
-    ui.mobileSheetOpen = false;
+    resetLocalUi();
     ui.pendingLeadMs = null;
     ui.preDragLeadMs = null;
     ui.lastScene = null;
@@ -2587,14 +2588,11 @@ export function createControls({
       void store.undo();
     });
     dom.resetBtn.addEventListener('click', () => {
-      ui.subView = 'heatmap';
-      ui.impactMode = 'geometry';
-      ui.calibrationN = 39;
-      ui.mobileSheetOpen = false;
+      resetLocalUi();
       void store.resetAll();
     });
     dom.fClearBtn.addEventListener('click', () => {
-      ui.subView = 'heatmap';
+      resetLocalUi();
       void store.resetAll();
     });
     dom.fitBtn.addEventListener('click', () => {
@@ -2710,14 +2708,20 @@ export function createControls({
       applyEventFeedWindow(ui.lastActiveFeedIdx);
     }, { passive: false });
 
-    // Register atomic purge handler with store
+    // Register atomic purge & reset handlers with store
     store.registerPurgeHandler?.(() => {
       purge();
+    });
+    store.subscribe?.((nextState, reason) => {
+      if (reason === 'reset' && !nextState.expired) {
+        resetLocalUi();
+      }
     });
   }
 
   function sync(state, cursorState, scene = null) {
     const isExpired = Boolean(state.expired || state.error?.code === 'EXPIRED');
+    ui.subView = isExpired ? 'heatmap' : reconcileSubView(state, state.uiSubView ?? ui.subView);
     const activeScene = isExpired ? null : getActiveScene(state, scene);
 
     const showCompare = !isExpired && Boolean(state.compareActive) && canCompareScene(activeScene);
@@ -2832,7 +2836,8 @@ export function createControls({
       return { impactMode: null, calibrationDemo: null, planOverlay: null };
     }
     const activeScene = scene ?? ui.lastScene;
-    const isImpact = ui.subView === 'impact-qa' || state.query.layer === 'estimate';
+    const subView = reconcileSubView(state, state.uiSubView ?? ui.subView);
+    const isImpact = subView === 'impact-qa' || state.query.layer === 'estimate';
     let impactMode = null;
     if (isImpact) {
       if (state.mode === 'local') {
@@ -2845,7 +2850,7 @@ export function createControls({
     }
 
     let planOverlay = null;
-    if (state.lens === 'prep' && ui.subView === 'rehearse' && state.planTool && activeScene?.source === 'drill') {
+    if (state.lens === 'prep' && subView === 'rehearse' && state.planTool && activeScene?.source === 'drill') {
       const flashSpec = activeScene.primary?.cues?.flashSpec;
       const contactMs = activeScene.primary?.cues?.contactMs;
       if (flashSpec && Array.isArray(flashSpec.targetCm) && Number.isFinite(contactMs)) {

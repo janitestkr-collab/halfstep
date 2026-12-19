@@ -27,6 +27,7 @@ import {
 import {
   createWorkbenchState,
   createExpiryMonitor,
+  reconcileSubView,
 } from '../web/state.mjs';
 import {
   HOLD_THRESHOLD_MS,
@@ -35,7 +36,7 @@ import {
 import { createCamera } from '../web/camera.mjs';
 import { createCadCanvas } from '../web/canvas.mjs';
 import { renderPrintBrief } from '../web/brief.mjs';
-import { renderAtlasCalloutCard } from '../web/controls.mjs';
+import { createControls, renderAtlasCalloutCard } from '../web/controls.mjs';
 import { createFictionAdapter } from '../web/adapters/fiction.mjs';
 import { FICTION_MAPS } from '../fiction/avenues.mjs';
 
@@ -1356,4 +1357,233 @@ test('W15: clearMostRestrictiveFilter relaxes bin on Foundry/Harbor 40+ hold, pr
   const contactCardText = collectAtlasCardText(store.state, store.getSelectedMark());
   assert.match(contactCardText, /No Wire Anchor contact observations in this filter\./);
   assert.doesNotMatch(contactCardText, /origin observations in this filter/);
+});
+
+function createControlsHarness(adapter) {
+  const prevDoc = globalThis.document;
+  const byId = new Map();
+  const byAttr = new Map();
+  const makeNode = (tag, id = null, attrs = {}) => {
+    const classes = new Set();
+    const attrMap = new Map(Object.entries(attrs));
+    const listeners = new Map();
+    const dataset = {};
+    for (const [k, v] of attrMap) {
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
+        dataset[camel] = v;
+      }
+    }
+    const node = {
+      tag,
+      id: id ?? '',
+      className: '',
+      textContent: '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      style: {},
+      dataset,
+      children: [],
+      classList: {
+        add(...cs) { for (const c of cs) classes.add(c); },
+        remove(...cs) { for (const c of cs) classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrMap.set(k, String(v)); },
+      getAttribute(k) { return attrMap.get(k) ?? null; },
+      removeAttribute(k) { attrMap.delete(k); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      click() {
+        for (const fn of listeners.get('click') ?? []) fn({ target: node });
+      },
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) {
+        this.children.length = 0;
+        this.children.push(...nodes);
+      },
+    };
+    if (id) byId.set(id, node);
+    for (const k of attrMap.keys()) {
+      if (!byAttr.has(k)) byAttr.set(k, []);
+      byAttr.get(k).push(node);
+    }
+    return node;
+  };
+
+  for (const id of [
+    'workbench', 'cmd-map', 'cmd-team', 'cmd-side', 'btn-filters', 'btn-self-scout',
+    'btn-undo', 'btn-reset', 'btn-fit', 'btn-inspect', 'btn-print', 'compare-banner',
+    'provenance-pill', 'notice-banner', 'inspector-card', 'event-feed', 'event-feed-source',
+    'event-feed-list', 'event-feed-summary', 'filters-panel', 'btn-filters-close',
+    'inspect-drawer', 'btn-inspect-close', 'inspect-body', 'btn-play', 'btn-prev-event',
+    'btn-next-event', 'btn-skip-gaps', 'time-scrubber', 'scrubber-visual', 'time-readout',
+    'round-readout', 'btn-source-toggle', 'filter-team', 'filter-league', 'filter-map',
+    'filter-opponent', 'filter-patch', 'filter-side', 'filter-player', 'filter-agent',
+    'filter-weapon', 'filter-weapon-scope', 'filter-ability', 'filter-same-player',
+    'filter-observed-only', 'btn-filters-reset', 'print-brief',
+  ]) {
+    makeNode('div', id);
+  }
+  const barrierLabel = makeNode('span');
+  for (const l of ['atlas', 'weapon', 'replay', 'prep']) {
+    makeNode('div', null, { 'data-lens-cell': l });
+    makeNode('button', null, { 'data-lens-btn': l });
+  }
+  for (const s of ['heatmap', 'impact-qa', 'threshold', 'carriers', 'drill-5v5', 'hold-space', 'rehearse', 'veto']) {
+    makeNode('button', null, { 'data-sub-btn': s });
+  }
+  for (const t of ['evidence', 'economy', 'rehearsal', 'veto']) {
+    makeNode('button', null, { 'data-inspect-tab': t });
+  }
+  for (const sp of ['0.25', '1', '2']) {
+    makeNode('button', null, { 'data-speed-btn': sp });
+  }
+
+  globalThis.document = {
+    createElement: (t) => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    getElementById: (id) => byId.get(id) ?? null,
+    querySelector: (sel) => (sel === '.rail-barrier-label' ? barrierLabel : null),
+    querySelectorAll: (sel) => {
+      const m = sel.match(/^\[([a-z-]+)\]$/);
+      return m ? (byAttr.get(m[1]) ?? []) : [];
+    },
+  };
+
+  const store = createWorkbenchState(adapter);
+  const cursor = createPlaybackCursor();
+  const compare = createCompareController();
+  const controls = createControls({
+    store,
+    adapter,
+    cursor,
+    compare,
+    camera: { fit() {} },
+    canvasApi: { invalidateBase() {} },
+    access: { announce() {}, rememberFocus() {}, focusFirst() {}, restoreFocus() {} },
+  });
+  store.subscribe((state) => {
+    controls.sync(state, cursor.getState(), store.getScene());
+  });
+
+  const textOf = (node) => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join('\n');
+  const subBtn = (name) => (byAttr.get('data-sub-btn') ?? []).find((b) => b.dataset.subBtn === name);
+  const flush = () => new Promise((r) => setTimeout(r, 15));
+
+  return {
+    store,
+    controls,
+    subBtn,
+    cardText: () => textOf(byId.get('inspector-card')),
+    drawerText: () => textOf(byId.get('inspect-body')),
+    briefText: () => textOf(byId.get('print-brief')),
+    flush,
+    cleanup() {
+      globalThis.document = prevDoc;
+    },
+  };
+}
+
+test('W16: Undo 1x from Impact QA restores Heatmap uiSubView and keeps card, tab, evidence, and print brief synced on Foundry & Harbor', async () => {
+  const adapter = createFictionAdapter(2627);
+  const h = createControlsHarness(adapter);
+  try {
+    await h.store.refresh('boot');
+
+    const mapCases = [
+      { id: 'foundry', directive: 'Clear Kiln Walk before entry', ratio: '4/6' },
+      { id: 'canal', directive: 'Check South Dock & Lock Gate', ratio: '3/6' },
+    ];
+
+    for (const m of mapCases) {
+      for (const withClear of [true, false]) {
+        await h.store.updateQuery(
+          { map: m.id, layer: 'origin', phase: 'prep', weapons: [], abilities: ['wire-anchor'], bin: 'all' },
+          { uiPatch: { lens: 'atlas', uiSubView: 'heatmap' } }
+        );
+        h.store.setLocalUi({ inspectOpen: true, inspectTab: 'evidence' }, 'inspect-open');
+        const undoBefore = h.store.state.undoStack.length;
+
+        // Heatmap -> Impact QA
+        h.subBtn('impact-qa').click();
+        await h.flush();
+        assert.equal(h.store.state.undoStack.length, undoBefore + 1, `${m.id} Impact QA must push exactly 1 undo`);
+        assert.equal(h.store.state.query.layer, 'estimate');
+        assert.equal(h.store.state.uiSubView, 'impact-qa');
+        assert.equal(h.subBtn('impact-qa').getAttribute('aria-pressed'), 'true');
+        assert.equal(h.subBtn('heatmap').getAttribute('aria-pressed'), 'false');
+        assert.match(h.cardText(), /Impact QA[\s\S]*Withheld/);
+
+        if (withClear) {
+          await h.store.clearMostRestrictiveFilter();
+          assert.equal(h.store.state.undoStack.length, undoBefore + 1, `${m.id} no-op clear must not duplicate undo`);
+          assert.equal(h.store.state.query.layer, 'estimate');
+          assert.equal(h.store.state.uiSubView, 'impact-qa');
+        }
+
+        // Undo 1x restores origin Heatmap across tab, card, evidence drawer, and print brief
+        await h.store.undo();
+        assert.equal(h.store.state.undoStack.length, undoBefore);
+        assert.equal(h.store.state.query.layer, 'origin');
+        assert.equal(h.store.state.lens, 'atlas');
+        assert.equal(h.store.state.uiSubView, 'heatmap');
+        assert.equal(h.subBtn('heatmap').getAttribute('aria-pressed'), 'true');
+        assert.equal(h.subBtn('impact-qa').getAttribute('aria-pressed'), 'false');
+
+        const card = h.cardText();
+        const drawer = h.drawerText();
+        const brief = h.briefText();
+        assert.match(card, new RegExp(m.directive));
+        assert.match(card, new RegExp(m.ratio));
+        assert.doesNotMatch(card, /Impact QA|Production landing withheld/);
+        assert.match(drawer, new RegExp(`Denominator: ${m.ratio.replace('/', ' positive of ')} eligible rounds`));
+        assert.match(brief, new RegExp(m.directive));
+        assert.match(brief, new RegExp(`Denominator: ${m.ratio} eligible rounds`));
+      }
+    }
+
+    // Rehearse -> Veto and Operators -> $4,700+ remain cleanly synced
+    h.subBtn('rehearse').click();
+    assert.equal(h.store.state.lens, 'prep');
+    assert.equal(h.store.state.uiSubView, 'rehearse');
+    assert.equal(h.subBtn('rehearse').getAttribute('aria-pressed'), 'true');
+    assert.match(h.cardText(), /Anti-Strat Rehearsal/);
+
+    h.subBtn('veto').click();
+    assert.equal(h.store.state.lens, 'prep');
+    assert.equal(h.store.state.uiSubView, 'veto');
+    assert.equal(h.subBtn('veto').getAttribute('aria-pressed'), 'true');
+    assert.equal(h.subBtn('rehearse').getAttribute('aria-pressed'), 'false');
+    assert.match(h.cardText(), /Bo3 \/ Bo5 Map Prep/);
+
+    h.subBtn('threshold').click();
+    await h.flush();
+    assert.equal(h.store.state.lens, 'weapon');
+    assert.equal(h.store.state.uiSubView, 'threshold');
+    assert.equal(h.subBtn('threshold').getAttribute('aria-pressed'), 'true');
+    assert.match(h.cardText(), /\$4,700/);
+
+    // Deterministic reconciliation prevents stale subView across lenses/layers
+    assert.equal(reconcileSubView({ lens: 'atlas', query: { layer: 'origin' }, uiSubView: 'impact-qa' }), 'heatmap');
+    assert.equal(reconcileSubView({ lens: 'atlas', query: { layer: 'estimate' }, uiSubView: 'heatmap' }), 'impact-qa');
+    assert.equal(reconcileSubView({ lens: 'prep', query: { layer: 'origin' }, uiSubView: 'impact-qa' }), 'rehearse');
+    assert.equal(reconcileSubView({ lens: 'weapon', query: { layer: 'hold' }, uiSubView: 'veto' }), 'windows');
+  } finally {
+    h.cleanup();
+  }
 });

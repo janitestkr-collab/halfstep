@@ -20,6 +20,39 @@ import {
 
 const VALID_LENSES = new Set(['atlas', 'weapon', 'replay', 'prep']);
 const VALID_VETO_FORMATS = new Set(['bo3', 'bo5']);
+const WEAPON_SUBVIEWS = new Set(['windows', 'threshold', 'carriers']);
+const PREP_SUBVIEWS = new Set(['rehearse', 'veto']);
+const VALID_UI_SUBVIEWS = new Set([
+  'heatmap',
+  'impact-qa',
+  'windows',
+  'threshold',
+  'carriers',
+  'playback',
+  'drill-5v5',
+  'rehearse',
+  'veto',
+]);
+
+export function reconcileSubView(state, candidateSubView = state?.uiSubView) {
+  const lens = state?.lens || 'atlas';
+  const layer = state?.query?.layer;
+  const effectiveLens = lens === 'atlas' && layer === 'hold' ? 'weapon' : lens;
+
+  if (effectiveLens === 'atlas') {
+    return layer === 'estimate' ? 'impact-qa' : 'heatmap';
+  }
+  if (effectiveLens === 'weapon') {
+    return WEAPON_SUBVIEWS.has(candidateSubView) ? candidateSubView : 'windows';
+  }
+  if (effectiveLens === 'replay') {
+    return candidateSubView === 'drill-5v5' && state?.mode === 'fiction' ? 'drill-5v5' : 'playback';
+  }
+  if (effectiveLens === 'prep') {
+    return PREP_SUBVIEWS.has(candidateSubView) ? candidateSubView : 'rehearse';
+  }
+  return 'heatmap';
+}
 
 export function createInitialQuery() {
   return normalizeQuery({
@@ -211,6 +244,7 @@ export function createWorkbenchState(adapter) {
     undoStack: [],
     // Halfstep v2 UI-only state (never written into closed v1 query/query.layer)
     lens: 'atlas',
+    uiSubView: 'heatmap',
     source: defaultSource(),
     drillVariant: 'a',
     focalId: null,
@@ -249,6 +283,7 @@ export function createWorkbenchState(adapter) {
       vetoFormat: state.vetoFormat,
       vetoOrder: [...state.vetoOrder],
       lens: state.lens,
+      uiSubView: state.uiSubView,
       source: state.source,
       drillVariant: state.drillVariant,
       focalId: state.focalId,
@@ -335,6 +370,7 @@ export function createWorkbenchState(adapter) {
     state.undoStack = [];
     // Clear all v2 UI fields atomically
     state.lens = 'atlas';
+    state.uiSubView = 'heatmap';
     state.source = 'evidence';
     state.drillVariant = 'a';
     state.focalId = null;
@@ -355,6 +391,29 @@ export function createWorkbenchState(adapter) {
     adapter.onExpired = (envelope) => {
       purgeExpiredState(envelope);
     };
+  }
+
+  function applyUiPatch(patch) {
+    const next = { ...patch };
+    if (next.lens !== undefined && !VALID_LENSES.has(next.lens)) {
+      delete next.lens;
+    }
+    if (next.uiSubView !== undefined && !VALID_UI_SUBVIEWS.has(next.uiSubView)) {
+      delete next.uiSubView;
+    }
+    if (next.vetoFormat !== undefined && !VALID_VETO_FORMATS.has(next.vetoFormat)) {
+      delete next.vetoFormat;
+    }
+    if (next.observedOnly === true && (next.source ?? state.source) === 'drill') {
+      next.source = 'evidence';
+    }
+    if (next.source === 'drill') {
+      const candidateState = { ...state, ...next };
+      if (!checkDrillCompatibility(candidateState, adapter).eligible) {
+        next.source = 'evidence';
+      }
+    }
+    Object.assign(state, next);
   }
 
   function handleCompareError(err) {
@@ -512,9 +571,10 @@ export function createWorkbenchState(adapter) {
       return resolveScene(state, adapter);
     },
 
-    async updateQuery(patch, { recordUndo = true, notice = null } = {}) {
+    async updateQuery(patch, { recordUndo = true, notice = null, uiPatch = null } = {}) {
       if (expired) return null;
       if (recordUndo) pushUndo();
+      if (uiPatch) applyUiPatch(uiPatch);
       const prevTeam = state.query.team;
       const normalizedPatch = { ...patch };
       if (patch.map !== undefined) {
@@ -550,6 +610,7 @@ export function createWorkbenchState(adapter) {
       }
 
       state.query = normalizeQuery(merged);
+      state.uiSubView = reconcileSubView(state);
       if (state.source === 'drill' && !isQueryDrillCompatible(state.query)) {
         state.source = 'evidence';
       }
@@ -724,6 +785,7 @@ export function createWorkbenchState(adapter) {
         ? prev.vetoOrder
         : buildVetoOrderSlots(state.vetoPool, state.vetoFormat);
       state.lens = prev.lens ?? 'atlas';
+      state.uiSubView = reconcileSubView(state, prev.uiSubView ?? 'heatmap');
       state.source = prev.source ?? defaultSource();
       state.drillVariant = prev.drillVariant ?? 'a';
       state.focalId = prev.focalId ?? null;
@@ -731,6 +793,7 @@ export function createWorkbenchState(adapter) {
       state.planTool = prev.planTool ?? null;
       state.observedOnly = Boolean(prev.observedOnly);
       state.draftLeadMs = null;
+      state.calibrationDemo = null;
       state.notice = 'Restored previous state.';
       await refresh('undo');
     },
@@ -752,6 +815,7 @@ export function createWorkbenchState(adapter) {
       state.vetoOrder = buildVetoOrderSlots(pool, 'bo3');
       state.observedOnly = false;
       state.lens = 'atlas';
+      state.uiSubView = 'heatmap';
       state.source = defaultSource();
       state.drillVariant = 'a';
       state.focalId = null;
@@ -807,6 +871,7 @@ export function createWorkbenchState(adapter) {
       if (chosen) {
         pushUndo();
         state.query = chosen.query;
+        state.uiSubView = reconcileSubView(state);
         if (state.source === 'drill' && !isQueryDrillCompatible(state.query)) {
           state.source = 'evidence';
         }
@@ -821,23 +886,8 @@ export function createWorkbenchState(adapter) {
 
     setLocalUi(patch, reason = 'ui') {
       if (expired || !patch) return;
-      const next = { ...patch };
-      if (next.lens !== undefined && !VALID_LENSES.has(next.lens)) {
-        delete next.lens;
-      }
-      if (next.vetoFormat !== undefined && !VALID_VETO_FORMATS.has(next.vetoFormat)) {
-        delete next.vetoFormat;
-      }
-      if (next.observedOnly === true && (next.source ?? state.source) === 'drill') {
-        next.source = 'evidence';
-      }
-      if (next.source === 'drill') {
-        const candidateState = { ...state, ...next };
-        if (!checkDrillCompatibility(candidateState, adapter).eligible) {
-          next.source = 'evidence';
-        }
-      }
-      Object.assign(state, next);
+      applyUiPatch(patch);
+      state.uiSubView = reconcileSubView(state);
       emit(reason);
     },
 
@@ -845,6 +895,7 @@ export function createWorkbenchState(adapter) {
       if (expired || !VALID_LENSES.has(nextLens)) return;
       if (state.lens === nextLens) return;
       state.lens = nextLens;
+      state.uiSubView = reconcileSubView(state);
       emit('lens');
     },
 
