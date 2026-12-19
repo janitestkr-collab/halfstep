@@ -431,7 +431,11 @@ export function createPlaybackCursor({ onTick, reducedMotion = false } = {}) {
       accumMs = 0;
       gapRanges = [];
       beatTimes = [];
-      if (lock) locked = true;
+      if (lock) {
+        locked = true;
+        speed = 1;
+        skipGaps = false;
+      }
       onTick?.(currentMs, playing);
     },
 

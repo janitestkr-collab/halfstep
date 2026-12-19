@@ -13,6 +13,8 @@ import {
   isQueryCompatibleForDrill,
   checkDrillCompatibility,
   resolveScene,
+  getMarkRoundRole,
+  resolveEvidencePair,
 } from './scene.mjs';
 
 const VALID_LENSES = new Set(['atlas', 'weapon', 'replay', 'prep']);
@@ -216,6 +218,7 @@ export function createWorkbenchState(adapter) {
     planTool: adapter.mode === 'fiction' ? 'flash-arc' : null,
     vetoFormat: 'bo3',
     vetoOrder: buildVetoOrderSlots(initialPool, 'bo3'),
+    calibrationDemo: null,
   };
 
   function computeOptionsKey() {
@@ -223,8 +226,6 @@ export function createWorkbenchState(adapter) {
       state.mode,
       state.selfScout ? '1' : '0',
       state.rehearsalCompId ?? '',
-      state.observedOnly ? '1' : '0',
-      state.source,
     ].join('|');
   }
 
@@ -322,6 +323,7 @@ export function createWorkbenchState(adapter) {
     state.rehearsalCompId = null;
     state.budgetSlider = 0;
     state.inspectOpen = false;
+    state.inspectTab = 'evidence';
     state.filtersOpen = false;
     state.vetoPool = [];
     state.vetoPinned = [];
@@ -338,6 +340,7 @@ export function createWorkbenchState(adapter) {
     state.selectedBeatKey = null;
     state.draftLeadMs = null;
     state.planTool = null;
+    state.calibrationDemo = null;
 
     if (!wasExpired) {
       for (const handler of purgeHandlers) {
@@ -418,19 +421,27 @@ export function createWorkbenchState(adapter) {
 
       const primaryRef = nextMark?.evidence?.[0] ?? null;
       const exceptionRef = nextMark?.exceptions?.[0] ?? null;
+      const currentRole = getMarkRoundRole(nextMark, state.selectedRoundKey);
+      let targetRef = null;
+      let partnerRef = null;
 
-      if (primaryRef) {
+      if (currentRole === 'evidence') {
+        targetRef = nextMark.evidence.find((e) => e.round === state.selectedRoundKey) ?? primaryRef;
+        partnerRef = nextMark.exceptions.find((e) => e.round !== targetRef?.round) ?? null;
+      } else if (currentRole === 'exception') {
+        targetRef = nextMark.exceptions.find((e) => e.round === state.selectedRoundKey) ?? exceptionRef;
+        partnerRef = nextMark.evidence.find((e) => e.round !== targetRef?.round) ?? null;
+      } else if (primaryRef) {
+        targetRef = primaryRef;
+        partnerRef = nextMark.exceptions.find((e) => e.round !== primaryRef.round) ?? null;
+      } else if (exceptionRef) {
+        targetRef = exceptionRef;
+        partnerRef = null;
+      }
+
+      if (targetRef) {
         const myReplaySeq = ++replaySeq;
         const expectedDigest = view.digest;
-        const expectedSource = state.source;
-        const currentStillValid = state.selectedRoundKey && (
-          nextMark.evidence.some((e) => e.round === state.selectedRoundKey)
-          || nextMark.exceptions.some((e) => e.round === state.selectedRoundKey)
-        );
-        const targetRef = currentStillValid
-          ? (nextMark.evidence.find((e) => e.round === state.selectedRoundKey)
-            ?? nextMark.exceptions.find((e) => e.round === state.selectedRoundKey))
-          : primaryRef;
 
         state.view = view;
         state.loading = false;
@@ -438,8 +449,8 @@ export function createWorkbenchState(adapter) {
 
         const [mainRep, compRep] = await Promise.all([
           adapter.getReplay(targetRef, myRev, expectedDigest, { signal }),
-          exceptionRef
-            ? adapter.getReplay(exceptionRef, myRev, expectedDigest, { signal }).catch(handleCompareError)
+          partnerRef
+            ? adapter.getReplay(partnerRef, myRev, expectedDigest, { signal }).catch(handleCompareError)
             : Promise.resolve(null),
         ]);
 
@@ -447,14 +458,18 @@ export function createWorkbenchState(adapter) {
         const replayStillCurrent = (
           myReplaySeq === replaySeq
           && expectedDigest === state.view?.digest
-          && expectedSource === state.source
           && myOptionsKey === computeOptionsKey()
           && (!mainRep?.digest || mainRep.digest === expectedDigest)
         );
         if (replayStillCurrent) {
+          const pair = resolveEvidencePair(nextMark, mainRep, compRep);
           state.selectedRoundKey = targetRef.round;
           state.activeReplay = mainRep;
-          state.compareReplay = compRep;
+          state.compareReplay = pair.hasPair ? compRep : null;
+          if (!pair.hasPair && state.source !== 'drill') {
+            state.compareActive = false;
+            state.compareLatched = false;
+          }
         }
       } else {
         state.view = view;
@@ -464,6 +479,10 @@ export function createWorkbenchState(adapter) {
         state.selectedRoundKey = null;
         state.activeReplay = null;
         state.compareReplay = null;
+        if (state.source !== 'drill') {
+          state.compareActive = false;
+          state.compareLatched = false;
+        }
       }
 
       if (expired || myRev !== revision || myViewSeq !== viewSeq || myOptionsKey !== computeOptionsKey()) {
@@ -568,7 +587,9 @@ export function createWorkbenchState(adapter) {
       const expectedDigest = state.view.digest;
       const expectedOptionsKey = computeOptionsKey();
       const primaryRef = mark.evidence[0] ?? null;
-      const exceptionRef = mark.exceptions[0] ?? null;
+      const exceptionRef = primaryRef
+        ? (mark.exceptions.find((e) => e.round !== primaryRef.round) ?? null)
+        : null;
       if (primaryRef) {
         try {
           const [mainRep, compRep] = await Promise.all([
@@ -586,9 +607,14 @@ export function createWorkbenchState(adapter) {
             && expectedOptionsKey === computeOptionsKey()
           );
           if (!stillValid) return;
+          const pair = resolveEvidencePair(mark, mainRep, compRep);
           state.selectedRoundKey = primaryRef.round;
           state.activeReplay = mainRep;
-          state.compareReplay = compRep;
+          state.compareReplay = pair.hasPair ? compRep : null;
+          if (!pair.hasPair) {
+            state.compareActive = false;
+            state.compareLatched = false;
+          }
         } catch (err) {
           if (isExpiredError(err)) {
             purgeExpiredState(err.envelope);
@@ -610,10 +636,47 @@ export function createWorkbenchState(adapter) {
       const viewRev = state.view.revision;
       const expectedDigest = state.view.digest;
       const expectedOptionsKey = computeOptionsKey();
+      const mark = state.view.marks.find((m) => m.key === state.selectedMarkKey) ?? state.view.marks[0] ?? null;
+      const pickedRole = getMarkRoundRole(mark, roundKey);
       const ref = { round: roundKey, subject: null, event: null, ms: 0, ordinal: 0 };
+
+      let partnerRef = null;
+      let needPartnerFetch = false;
+      if (!asCompare) {
+        const existingCompKey = state.compareReplay?.round?.key ?? null;
+        const existingCompRole = getMarkRoundRole(mark, existingCompKey);
+        const keepExistingCompare = Boolean(
+          existingCompKey
+          && existingCompKey !== roundKey
+          && ((pickedRole === 'evidence' && existingCompRole === 'exception')
+            || (pickedRole === 'exception' && existingCompRole === 'evidence'))
+        );
+        if (!keepExistingCompare) {
+          needPartnerFetch = true;
+          if (pickedRole === 'evidence') {
+            partnerRef = mark?.exceptions?.find((e) => e.round !== roundKey) ?? null;
+          } else if (pickedRole === 'exception') {
+            partnerRef = mark?.evidence?.find((e) => e.round !== roundKey) ?? null;
+          }
+        }
+      } else {
+        const existingPrimaryKey = state.activeReplay?.round?.key ?? null;
+        const existingPrimaryRole = getMarkRoundRole(mark, existingPrimaryKey);
+        if (pickedRole === 'exception' && (existingPrimaryRole !== 'evidence' || existingPrimaryKey === roundKey)) {
+          partnerRef = mark?.evidence?.find((e) => e.round !== roundKey) ?? null;
+          needPartnerFetch = Boolean(partnerRef);
+        }
+      }
+
       let rep;
+      let partnerRep = null;
       try {
-        rep = await adapter.getReplay(ref, viewRev, expectedDigest);
+        [rep, partnerRep] = await Promise.all([
+          adapter.getReplay(ref, viewRev, expectedDigest),
+          needPartnerFetch && partnerRef
+            ? adapter.getReplay(partnerRef, viewRev, expectedDigest).catch(handleCompareError)
+            : Promise.resolve(null),
+        ]);
       } catch (err) {
         if (isExpiredError(err)) {
           purgeExpiredState(err.envelope);
@@ -631,12 +694,30 @@ export function createWorkbenchState(adapter) {
         && expectedOptionsKey === computeOptionsKey()
       );
       if (!stillValid) return;
+
       if (asCompare) {
-        state.compareReplay = rep;
+        const nextPrimary = needPartnerFetch && partnerRep ? partnerRep : state.activeReplay;
+        const pair = resolveEvidencePair(mark, nextPrimary, rep);
+        if (pair.hasPair) {
+          state.activeReplay = nextPrimary;
+          state.selectedRoundKey = nextPrimary?.round?.key ?? state.selectedRoundKey;
+          state.compareReplay = rep;
+        } else {
+          state.compareReplay = null;
+          state.compareActive = false;
+          state.compareLatched = false;
+        }
       } else {
         state.selectedRoundKey = roundKey;
         state.activeReplay = rep;
         state.selectedBeatKey = null;
+        const nextCompare = needPartnerFetch ? partnerRep : state.compareReplay;
+        const pair = resolveEvidencePair(mark, rep, nextCompare);
+        state.compareReplay = pair.hasPair ? nextCompare : null;
+        if (!pair.hasPair) {
+          state.compareActive = false;
+          state.compareLatched = false;
+        }
       }
       emit('round');
     },
@@ -692,6 +773,9 @@ export function createWorkbenchState(adapter) {
       state.selectedBeatKey = null;
       state.draftLeadMs = null;
       state.planTool = adapter.mode === 'fiction' ? 'flash-arc' : null;
+      state.calibrationDemo = null;
+      state.inspectTab = 'evidence';
+      state.skipGaps = false;
       state.notice = 'Filters and rehearsal reset.';
       await refresh('reset');
     },

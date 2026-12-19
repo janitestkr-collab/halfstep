@@ -20,6 +20,7 @@ import {
   CELL_SIZE_CM,
   clipSightConeCm,
   clipRayAgainstWorldCm,
+  hasLineOfSightCm,
   getMapObstacleRects,
   barrierToPolygonCm,
   displayMapName,
@@ -35,6 +36,7 @@ import {
 } from './scene.mjs';
 import {
   drawFictionBase,
+  drawFictionMapLabels,
   drawEmpiricalFootprint,
   drawScaleBar10m,
 } from './footprint.mjs';
@@ -505,7 +507,7 @@ function drawHatchedRect(ctx, x, y, w, h, strokeStyle, fillStyle, borderStyle = 
   }
 }
 
-function drawCutTriangle(ctx, x, y, screenAngleRad, { fill = '#1D1D1F', stroke = '#1D1D1F', hollow = false, size = 9, ring = null } = {}) {
+function beginActorShape(ctx, x, y, size, ring) {
   ctx.save();
   ctx.translate(x, y);
   if (ring) {
@@ -515,6 +517,10 @@ function drawCutTriangle(ctx, x, y, screenAngleRad, { fill = '#1D1D1F', stroke =
     ctx.lineWidth = 1.4;
     ctx.stroke();
   }
+}
+
+function drawCutTriangle(ctx, x, y, screenAngleRad, { fill = '#1D1D1F', stroke = '#1D1D1F', hollow = false, size = 9, ring = null } = {}) {
+  beginActorShape(ctx, x, y, size, ring);
   ctx.rotate(screenAngleRad);
   ctx.beginPath();
   ctx.moveTo(size * 1.15, 0);
@@ -539,15 +545,7 @@ function drawCutTriangle(ctx, x, y, screenAngleRad, { fill = '#1D1D1F', stroke =
 }
 
 function drawHollowDiamond(ctx, x, y, { stroke = '#1D1D1F', size = 8.5, dashed = false, ring = null } = {}) {
-  ctx.save();
-  ctx.translate(x, y);
-  if (ring) {
-    ctx.beginPath();
-    ctx.arc(0, 0, size + 3.5, 0, Math.PI * 2);
-    ctx.strokeStyle = ring;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-  }
+  beginActorShape(ctx, x, y, size, ring);
   if (dashed) ctx.setLineDash([3, 2]);
   ctx.beginPath();
   ctx.moveTo(0, -size);
@@ -564,25 +562,20 @@ function drawHollowDiamond(ctx, x, y, { stroke = '#1D1D1F', size = 8.5, dashed =
 }
 
 function drawDeathCross(ctx, x, y, { color = '#1D1D1F', size = 6 } = {}) {
+  const strokePass = (strokeStyle, lineWidth) => {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    ctx.moveTo(x - size, y - size);
+    ctx.lineTo(x + size, y + size);
+    ctx.moveTo(x + size, y - size);
+    ctx.lineTo(x - size, y + size);
+    ctx.stroke();
+  };
   ctx.save();
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 3.6;
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x - size, y - size);
-  ctx.lineTo(x + size, y + size);
-  ctx.moveTo(x + size, y - size);
-  ctx.lineTo(x - size, y + size);
-  ctx.stroke();
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(x - size, y - size);
-  ctx.lineTo(x + size, y + size);
-  ctx.moveTo(x + size, y - size);
-  ctx.lineTo(x - size, y + size);
-  ctx.stroke();
+  strokePass('#FFFFFF', 3.6);
+  strokePass(color, 2);
   ctx.restore();
 }
 
@@ -620,29 +613,9 @@ function pointInScreenPoly(x, y, poly) {
   return inside;
 }
 
-function collectMapAvoidBoxes(ctx, mapDef, cam) {
-  const labelBoxes = [];
+function collectMapObstacleBoxes(mapDef, cam) {
   const obstacleBoxes = [];
-  if (!mapDef) return { labelBoxes, obstacleBoxes };
-
-  ctx.save();
-  for (const label of mapDef.labels ?? []) {
-    const pt = cam.worldToScreen(label.x, label.y);
-    ctx.font = label.role === 'title'
-      ? `600 13px ${UI_FONT_FAMILY}`
-      : `500 12px ${UI_FONT_FAMILY}`;
-    const textW = ctx.measureText(label.text).width;
-    const padX = 6;
-    const padY = 5;
-    labelBoxes.push({
-      x: pt.x - textW / 2 - padX,
-      y: pt.y - 8 - padY,
-      w: textW + padX * 2,
-      h: 16 + padY * 2,
-    });
-  }
-  ctx.restore();
-
+  if (!mapDef) return obstacleBoxes;
   for (const rect of getMapObstacleRects(mapDef)) {
     const tl = cam.worldToScreen(rect.minX, rect.maxY);
     const br = cam.worldToScreen(rect.maxX, rect.minY);
@@ -653,7 +626,7 @@ function collectMapAvoidBoxes(ctx, mapDef, cam) {
       h: br.y - tl.y + 6,
     });
   }
-  return { labelBoxes, obstacleBoxes };
+  return obstacleBoxes;
 }
 
 function formatGapRangeLabel(startMs, endMs) {
@@ -1742,6 +1715,7 @@ function drawSpikeIndicator(ctx, frame, round, entry, cam, occupiedBoxes) {
   ctx.fillRect(pt.x + 10, pt.y - 12, 6, 6);
   ctx.strokeRect(pt.x + 10, pt.y - 12, 6, 6);
   ctx.restore();
+  occupiedBoxes.push({ x: pt.x + 8, y: pt.y - 14, w: 10, h: 10 });
 }
 
 /**
@@ -1924,6 +1898,7 @@ export function createCadCanvas(canvasEl, camera) {
           showTitle: compareTag === 'single',
           showScaleBar: true,
           scaleBarAlign: 'right',
+          drawLabels: false,
         });
       } else {
         drawEmpiricalFootprint(targetCtx, footprintBins, vpCam, vpWidth, vpHeight, {
@@ -1979,6 +1954,7 @@ export function createCadCanvas(canvasEl, camera) {
         mode: state.mode,
         showTitle: !compareActive,
         showScaleBar: true,
+        drawLabels: false,
       });
     } else {
       drawEmpiricalFootprint(ctx, footprintBins, vpCam, vp.width, vp.height, {
@@ -1987,10 +1963,8 @@ export function createCadCanvas(canvasEl, camera) {
       });
     }
 
-    // Reserve avoid-boxes for Layer 8 label collision avoidance
-    const { labelBoxes, obstacleBoxes } = mapDef
-      ? collectMapAvoidBoxes(ctx, mapDef, vpCam)
-      : { labelBoxes: [], obstacleBoxes: [] };
+    // Reserve obstacle boxes for Layer 8 label collision avoidance (static map callouts placed dynamically after Layer 7)
+    const obstacleBoxes = collectMapObstacleBoxes(mapDef, vpCam);
     const outerShellScreen = mapDef && Array.isArray(mapDef.outerShell)
       ? mapDef.outerShell.map((pt) => {
           const sp = vpCam.worldToScreen(pt[0], pt[1]);
@@ -1998,7 +1972,7 @@ export function createCadCanvas(canvasEl, camera) {
         })
       : null;
 
-    const occupiedBoxes = [...labelBoxes];
+    const occupiedBoxes = [];
     const barLen = vpCam.scaleBar10mPx();
     if (Number.isFinite(barLen) && barLen >= 20) {
       occupiedBoxes.push({ x: vp.width - barLen - 34, y: vp.height - 46, w: barLen + 20, h: 36 });
@@ -2014,10 +1988,22 @@ export function createCadCanvas(canvasEl, camera) {
     }
 
     const labelQueue = [];
+    const renderMapLabelsLayer = () => {
+      if (state.mode === 'fiction' && mapDef) {
+        drawFictionMapLabels(ctx, mapDef, vpCam, vp.width, vp.height, {
+          mode: state.mode,
+          showTitle: !compareActive,
+          avoidBoxes: occupiedBoxes,
+          obstacleBoxes,
+          occupiedBoxes,
+        });
+      }
+    };
 
     // Handle missing paired round in Split Compare
     if (isPaired && !round) {
       drawPaneHeader(ctx, 16, 14, 'No comparable exception in this filter', null, occupiedBoxes);
+      renderMapLabelsLayer();
       ctx.restore();
       return null;
     }
@@ -2025,6 +2011,7 @@ export function createCadCanvas(canvasEl, camera) {
     // Spatial isolation flag in local mode: withhold spatial layers cleanly (§5)
     if (Array.isArray(round?.flags) && round.flags.includes('spatial_disabled_oob_gt_2pct')) {
       drawPaneHeader(ctx, 16, 14, 'Spatial layer withheld', 'Out-of-bounds quality gate active', occupiedBoxes);
+      renderMapLabelsLayer();
       ctx.restore();
       return null;
     }
@@ -2033,6 +2020,7 @@ export function createCadCanvas(canvasEl, camera) {
     if (isPaired && tMs > round.end) {
       const endLabel = `Other round ended at +${(round.end / 1000).toFixed(1)} s`;
       drawPaneHeader(ctx, 16, 14, scene.pairedClipLabel || `Evidence R${round.number}`, endLabel, occupiedBoxes);
+      renderMapLabelsLayer();
       ctx.restore();
       return null;
     }
@@ -2067,7 +2055,9 @@ export function createCadCanvas(canvasEl, camera) {
         paneSub = `${entry?.label ?? ''} · ${isPaired ? scene.pairedClipLabel : scene.clipLabel}`.replace(/^\s*·\s*/, '');
       } else {
         paneTitle = `${isPaired ? (scene.pairedClipLabel ?? `Evidence R${round.number}`) : (scene.clipLabel ?? `Evidence R${round.number}`)} · ${countText}`;
-        paneSub = isPaired ? 'Exception' : 'Primary evidence';
+        paneSub = isPaired
+          ? (scene.pairedRole === 'evidence' ? 'Supporting evidence' : 'Exception')
+          : (scene.primaryRole === 'exception' ? 'Exception' : 'Primary evidence');
       }
       drawPaneHeader(ctx, 16, 14, paneTitle, paneSub, occupiedBoxes);
 
@@ -2269,23 +2259,38 @@ export function createCadCanvas(canvasEl, camera) {
         }
 
         // Layer 6: Combat vectors (2.25px, 1.2s playback window or selected beat)
+        const activeBlockingSmokes = frame.activeVolumes.filter((v) => v.kind === 'smoke' && v.blocksSight);
         for (const ev of frame.activeCombat) {
           if (ev.isAnalyticalQa) continue;
           if (!ev.hasVector || !ev.xy || !ev.victim) continue;
           const a = vpCam.mmToScreen(ev.xy);
           const b = vpCam.mmToScreen(ev.victim);
           const angle = Math.atan2(b.y - a.y, b.x - a.x);
+          const hasLos = !mapDef || hasLineOfSightCm(
+            [ev.xy[0] / 10, ev.xy[1] / 10],
+            [ev.victim[0] / 10, ev.victim[1] / 10],
+            {
+              outerShell: mapDef.outerShell,
+              obstacles: obstacleRects,
+              barriers: activeBarriers,
+              smokes: activeBlockingSmokes,
+            }
+          );
 
           ctx.save();
-          ctx.strokeStyle = '#0066CC';
-          ctx.lineWidth = 2.25;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
+          if (hasLos) {
+            ctx.strokeStyle = '#0066CC';
+            ctx.lineWidth = 2.25;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+          }
 
           if (ev.kind === 'kill') {
-            drawArrowhead(ctx, b.x, b.y, angle, '#0066CC', 9);
+            if (hasLos) {
+              drawArrowhead(ctx, b.x, b.y, angle, '#0066CC', 9);
+            }
             drawDeathCross(ctx, b.x, b.y, { color: '#1D1D1F', size: 5.5 });
           } else {
             ctx.beginPath();
@@ -2298,8 +2303,8 @@ export function createCadCanvas(canvasEl, camera) {
           }
           ctx.restore();
 
-          const mx = (a.x + b.x) / 2;
-          const my = (a.y + b.y) / 2;
+          const mx = hasLos ? (a.x + b.x) / 2 : b.x;
+          const my = hasLos ? (a.y + b.y) / 2 : b.y;
           paintedHotspots.push({
             kind: 'event',
             viewport: vp.id,
@@ -2324,14 +2329,14 @@ export function createCadCanvas(canvasEl, camera) {
           });
         }
 
-        // Drill B compare cue caption ("Screen held · Voss alive") at compare moment (+12.4s window)
+        // Drill compare cue caption ("Screen held · Voss alive") strictly at [compareCueMs, compareCueMs + COMBAT_WINDOW_MS] (zero spoiler)
         if (
           isDrill
-          && isPaired
           && compareActive
           && cueMeta?.compareCaption
           && Number.isFinite(cueMeta.compareCueMs)
-          && Math.abs(tMs - cueMeta.compareCueMs) <= COMBAT_WINDOW_MS
+          && 0 <= tMs - cueMeta.compareCueMs
+          && tMs - cueMeta.compareCueMs <= COMBAT_WINDOW_MS
           && frame.activeCombat.length === 0
         ) {
           const smokeVol = frame.activeVolumes.find((v) => v.kind === 'smoke' && v.blocksSight);
@@ -2447,6 +2452,9 @@ export function createCadCanvas(canvasEl, camera) {
         }
       }
     }
+
+    // Layer 7b: Static architectural map callouts placed dynamically so they never overlap actors/spike
+    renderMapLabelsLayer();
 
     // Layer 8: 8-direction collision-avoidant >= 12px tabular labels in strict priority order
     labelQueue.sort((a, b) => a.priority - b.priority);

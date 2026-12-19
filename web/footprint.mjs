@@ -198,16 +198,26 @@ function drawSitePlate(ctx, detail, camera) {
   ctx.restore();
 }
 
-function drawBarrierLine(ctx, detail, camera, locked) {
+function projectSegmentWithNormal(detail, camera, offsetPx) {
   const a = camera.worldToScreen(detail.from[0], detail.from[1]);
   const b = camera.worldToScreen(detail.to[0], detail.to[1]);
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
-  if (len < 2) return;
+  if (len < 2) return null;
+  return {
+    a,
+    b,
+    len,
+    nx: (-dy / len) * offsetPx,
+    ny: (dx / len) * offsetPx,
+  };
+}
 
-  const nx = (-dy / len) * 1.4;
-  const ny = (dx / len) * 1.4;
+function drawBarrierLine(ctx, detail, camera, locked) {
+  const seg = projectSegmentWithNormal(detail, camera, 1.4);
+  if (!seg) return;
+  const { a, b, len, nx, ny } = seg;
 
   ctx.save();
   ctx.setLineDash([5, 4]);
@@ -237,15 +247,9 @@ function drawBarrierLine(ctx, detail, camera, locked) {
 }
 
 function drawThresholdSeam(ctx, detail, camera) {
-  const a = camera.worldToScreen(detail.from[0], detail.from[1]);
-  const b = camera.worldToScreen(detail.to[0], detail.to[1]);
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 2) return;
-
-  const nx = (-dy / len) * 2.5;
-  const ny = (dx / len) * 2.5;
+  const seg = projectSegmentWithNormal(detail, camera, 2.5);
+  if (!seg) return;
+  const { a, b, nx, ny } = seg;
 
   ctx.save();
   ctx.strokeStyle = detail.kind === 'groove' ? '#D2D2D7' : '#A8A8AE';
@@ -377,6 +381,132 @@ export function drawScaleBar10m(ctx, camera, width, height, options = {}) {
   };
 }
 
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function chooseNudgedLabelPosition(cx, cy, w, h, width, height, avoidBoxes, obstacleBoxes) {
+  const makeBox = (x, y) => ({ x: x - w / 2, y: y - h / 2, w, h });
+  const scorePos = (x, y, dist) => {
+    const box = makeBox(x, y);
+    const outOfBounds = box.x < 8 || box.y < 8 || box.x + box.w > width - 8 || box.y + box.h > height - 8;
+    let score = outOfBounds ? 1000 : 0;
+    for (const occ of avoidBoxes) {
+      if (rectsOverlap(box, occ)) score += 200;
+    }
+    for (const obs of obstacleBoxes) {
+      if (rectsOverlap(box, obs)) score += 18;
+    }
+    return { x, y, box, score: score + dist * 0.05, clear: score === 0 };
+  };
+
+  let best = scorePos(cx, cy, 0);
+  if (best.clear) return best;
+
+  const rings = [18, 28, 40, 54, 68];
+  const dirs = [
+    [0, -1],
+    [0, 1],
+    [-1, 0],
+    [1, 0],
+    [0.75, -0.75],
+    [-0.75, -0.75],
+    [0.75, 0.75],
+    [-0.75, 0.75],
+  ];
+  for (const r of rings) {
+    for (const [ux, uy] of dirs) {
+      const cand = scorePos(cx + ux * r, cy + uy * r, r);
+      if (cand.score < best.score) {
+        best = cand;
+        if (cand.clear) return best;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Draw static architectural zone callouts on their own collision-aware layer so active
+ * actor and spike symbols never overlap map labels (e.g. Upper Bridge, A Bay, Central Sluice, South Dock).
+ */
+export function drawFictionMapLabels(ctx, mapDef, camera, width, height, options = {}) {
+  if (!ctx || !mapDef) return [];
+  const mode = options.mode ?? 'fiction';
+  const zoom = camera.getState().zoom ?? 1;
+  const avoidBoxes = [...(options.avoidBoxes ?? [])];
+  const obstacleBoxes = options.obstacleBoxes ?? [];
+  const placedBoxes = [];
+
+  const entries = [];
+  for (const label of mapDef.labels ?? []) {
+    if (label.role === 'secondary' && zoom < 1.35) continue;
+    if (label.role === 'title' && options.showTitle === false) continue;
+    const lx = label.x;
+    const ly = (width < 460 && mapDef.id === 'quarry' && label.text === 'North Fork')
+      ? 7920
+      : label.y;
+    const text = label.role === 'title'
+      ? (displayMapName(mode, mapDef.id) || label.text)
+      : label.text;
+    entries.push({ x: lx, y: ly, text, role: label.role ?? 'zone' });
+  }
+  if (zoom >= 1.35) {
+    for (const extra of SECONDARY_ZOOM_LABELS[mapDef.id] ?? []) {
+      entries.push({ x: extra.x, y: extra.y, text: extra.text, role: 'secondary-extra' });
+    }
+  }
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const item of entries) {
+    const pt = camera.worldToScreen(item.x, item.y);
+    let font;
+    let fillStyle;
+    let textH = 14;
+    if (item.role === 'title') {
+      font = `600 13px ${UI_FONT_FAMILY}`;
+      fillStyle = '#1D1D1F';
+      textH = 16;
+    } else if (item.role === 'site') {
+      font = `600 12px ${UI_FONT_FAMILY}`;
+      fillStyle = '#5A5A5E';
+    } else if (item.role === 'secondary-extra') {
+      font = `500 12px ${UI_FONT_FAMILY}`;
+      fillStyle = '#8E8E93';
+    } else {
+      font = `500 12px ${UI_FONT_FAMILY}`;
+      fillStyle = '#6E6E73';
+    }
+
+    ctx.font = font;
+    const textW = ctx.measureText(item.text).width;
+    const boxW = textW + 8;
+    const boxH = textH + 6;
+    const placed = avoidBoxes.length > 0
+      ? chooseNudgedLabelPosition(pt.x, pt.y, boxW, boxH, width, height, avoidBoxes, obstacleBoxes)
+      : { x: pt.x, y: pt.y, box: { x: pt.x - boxW / 2, y: pt.y - boxH / 2, w: boxW, h: boxH } };
+
+    if (placed.x !== pt.x || placed.y !== pt.y) {
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(item.text, placed.x, placed.y);
+    }
+    ctx.fillStyle = fillStyle;
+    ctx.fillText(item.text, placed.x, placed.y);
+
+    avoidBoxes.push(placed.box);
+    placedBoxes.push(placed.box);
+    if (Array.isArray(options.occupiedBoxes)) {
+      options.occupiedBoxes.push(placed.box);
+    }
+  }
+  ctx.restore();
+  return placedBoxes;
+}
+
 /**
  * Draw the shared Quarry / Foundry / Harbor (`canal`) CAD architectural base layer onto a 2D context.
  * Preserves the exact 5-argument signature `(ctx, mapDef, camera, width, height)`.
@@ -483,44 +613,12 @@ export function drawFictionBase(ctx, mapDef, camera, width, height, options = {}
     }
   }
 
-  // 4) Primary architectural zone callouts (5-7 at default zoom; secondary added on zoom >= 1.35)
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const label of mapDef.labels ?? []) {
-    if (label.role === 'secondary' && zoom < 1.35) continue;
-    if (label.role === 'title' && options.showTitle === false) continue;
-
-    // On narrow mobile viewports, tuck North Fork cleanly below the narrow top notch so text never touches notch walls
-    const lx = label.x;
-    const ly = (width < 460 && mapDef.id === 'quarry' && label.text === 'North Fork')
-      ? 7920
-      : label.y;
-    const pt = camera.worldToScreen(lx, ly);
-    const text = label.role === 'title'
-      ? (displayMapName(mode, mapDef.id) || label.text)
-      : label.text;
-
-    if (label.role === 'title') {
-      ctx.font = `600 13px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = '#1D1D1F';
-    } else if (label.role === 'site') {
-      ctx.font = `600 12px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = '#5A5A5E';
-    } else {
-      ctx.font = `500 12px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = '#6E6E73';
-    }
-    ctx.fillText(text, pt.x, pt.y);
-  }
-
-  if (zoom >= 1.35) {
-    const extras = SECONDARY_ZOOM_LABELS[mapDef.id] ?? [];
-    ctx.font = `500 12px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = '#8E8E93';
-    for (const extra of extras) {
-      const pt = camera.worldToScreen(extra.x, extra.y);
-      ctx.fillText(extra.text, pt.x, pt.y);
-    }
+  // 4) Primary architectural zone callouts (drawn here only when drawLabels !== false)
+  if (options.drawLabels !== false) {
+    drawFictionMapLabels(ctx, mapDef, camera, width, height, {
+      mode,
+      showTitle: options.showTitle !== false,
+    });
   }
 
   // 5) 10 m CAD architectural scale bar with 5 m midpoint tick

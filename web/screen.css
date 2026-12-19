@@ -19,6 +19,7 @@
   --color-accent-soft: rgba(0, 102, 204, 0.18);
   --color-focus: #0066CC;
   --shadow-panel: 0 6px 20px rgba(29, 29, 31, 0.09);
+  --shadow-thumb: 0 1px 3px rgba(29, 29, 31, 0.3);
 
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
 
@@ -1408,8 +1409,9 @@ main:focus-visible {
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--color-surface-subtle);
-  overflow: hidden;
+  overflow: visible;
   pointer-events: none;
+  z-index: 2;
 }
 
 .rail-fill {
@@ -1418,6 +1420,7 @@ main:focus-visible {
   bottom: 0;
   left: 0;
   width: 100%;
+  border-radius: var(--radius-pill);
   background: var(--color-accent);
   transform-origin: left center;
   transform: scaleX(0);
@@ -1425,10 +1428,14 @@ main:focus-visible {
 
 .rail-barrier {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 2px;
+  top: -6px;
+  bottom: -6px;
+  width: 2.5px;
+  transform: translateX(-50%);
+  border-radius: 1px;
   background: var(--color-ink);
+  box-shadow: 0 0 0 1.5px var(--color-paper);
+  z-index: 3;
 }
 
 .rail-event-tick {
@@ -1437,10 +1444,12 @@ main:focus-visible {
   bottom: 0;
   width: 2px;
   background: var(--color-border-strong);
+  z-index: 1;
 }
 
 .rail-event-tick.is-combat {
   background: var(--color-ink);
+  z-index: 2;
 }
 
 .rail-gap {
@@ -1450,6 +1459,7 @@ main:focus-visible {
   background: var(--color-paper);
   border-top: 1px dashed var(--color-ink-muted);
   border-bottom: 1px dashed var(--color-ink-muted);
+  z-index: 2;
 }
 
 .rail-plan {
@@ -1459,16 +1469,53 @@ main:focus-visible {
   background: var(--color-accent-soft);
   border-left: 1px dashed var(--color-accent);
   border-right: 1px dashed var(--color-accent);
+  z-index: 2;
 }
 
 .scrubber-input {
   position: relative;
+  z-index: 4;
   width: 100%;
   height: 28px;
   margin: 0;
   background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
   accent-color: var(--color-accent);
   cursor: pointer;
+}
+
+.scrubber-input::-webkit-slider-runnable-track {
+  height: 6px;
+  background: transparent;
+  border: 0;
+}
+
+.scrubber-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: calc(var(--space-1) * -1);
+  border-radius: 50%;
+  background: var(--color-accent);
+  border: 2px solid var(--color-paper);
+  box-shadow: var(--shadow-thumb);
+}
+
+.scrubber-input::-moz-range-track {
+  height: 6px;
+  background: transparent;
+  border: 0;
+}
+
+.scrubber-input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  border: 2px solid var(--color-paper);
+  box-shadow: var(--shadow-thumb);
 }
 
 .rail-source {

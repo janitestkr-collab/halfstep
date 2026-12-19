@@ -102,9 +102,22 @@ async function boot() {
     cursor.setReducedMotion(ev.matches);
   });
 
+  function hasValidComparePair(scene) {
+    return Boolean(
+      scene?.status === 'ready'
+      && scene?.pairedRound
+      && scene?.primaryRound
+      && scene.pairedRound.key !== scene.primaryRound.key
+    );
+  }
+
   const compare = createCompareController({
     onChange({ active, latched }) {
       if (store.state.expired || store.state.error?.code === 'EXPIRED') return;
+      if (active && !hasValidComparePair(currentScene)) {
+        compare.clear();
+        return;
+      }
       store.setLocalUi({ compareActive: active, compareLatched: latched }, 'compare');
       access.announce(active ? 'Compare view active.' : 'Compare view released.');
     },
@@ -344,6 +357,9 @@ async function boot() {
     }
 
     currentScene = resolveScene(state, adapter);
+    if (compare.isActive() && !hasValidComparePair(currentScene)) {
+      compare.clear();
+    }
     const round = currentScene?.primaryRound ?? null;
     const nextRoundSig = round
       ? `${currentScene.source}|${round.key}|${currentScene.drillVariant ?? ''}`

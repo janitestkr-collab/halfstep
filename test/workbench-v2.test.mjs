@@ -12,6 +12,8 @@ import {
   buildEventIndex,
   resolveScene,
   resolveCue,
+  resolveCalloutCopy,
+  resolveEvidencePair,
   planWindow,
   alignLeadMs,
   projectFrame,
@@ -31,7 +33,10 @@ import {
   createCompareController,
 } from '../web/compare.mjs';
 import { createCamera } from '../web/camera.mjs';
+import { createCadCanvas } from '../web/canvas.mjs';
+import { renderPrintBrief } from '../web/brief.mjs';
 import { createFictionAdapter } from '../web/adapters/fiction.mjs';
+import { FICTION_MAPS } from '../fiction/avenues.mjs';
 
 function makeMinimalDrillPair(mapId = 'quarry') {
   const makeRound = (variant) => ({
@@ -842,6 +847,9 @@ test('W10: guards stale out-of-order responses across identical-digest option to
   store.setDraftLeadMs(2500);
   store.setPlanTool('flash-arc');
   store.setVetoFormat('bo5');
+  store.setLocalUi({ inspectTab: 'veto', skipGaps: true, calibrationDemo: { n: 39, radiusM: 1.9 } }, 'ui');
+  cursor.setSpeed(2);
+  cursor.setSkipGaps(true);
 
   const bootP = store.refresh('boot');
   await new Promise((r) => setTimeout(r, 10));
@@ -852,30 +860,65 @@ test('W10: guards stale out-of-order responses across identical-digest option to
   resolvePrimary({ v: 1, mode: 'local', corpus: 'c-exp', digest: 'd-exp', revision: 1, round: { key: 'r1', number: 1, start: 0, end: 1000 } });
   const res = await bootP;
 
+  const assertPurged = (targetStore) => {
+    const s = targetStore.state;
+    assert.deepEqual(
+      {
+        expired: s.expired,
+        errorCode: s.error?.code,
+        view: s.view,
+        activeReplay: s.activeReplay,
+        compareReplay: s.compareReplay,
+        team: s.query.team,
+        lens: s.lens,
+        source: s.source,
+        inspectTab: s.inspectTab,
+        skipGaps: s.skipGaps,
+        calibrationDemo: s.calibrationDemo,
+        focalId: s.focalId,
+        selectedBeatKey: s.selectedBeatKey,
+        draftLeadMs: s.draftLeadMs,
+        planTool: s.planTool,
+        vetoPool: s.vetoPool,
+        vetoOrder: s.vetoOrder,
+        undoStack: s.undoStack,
+        sceneStatus: targetStore.getScene().status,
+      },
+      {
+        expired: true,
+        errorCode: 'EXPIRED',
+        view: null,
+        activeReplay: null,
+        compareReplay: null,
+        team: '',
+        lens: 'atlas',
+        source: 'evidence',
+        inspectTab: 'evidence',
+        skipGaps: false,
+        calibrationDemo: null,
+        focalId: null,
+        selectedBeatKey: null,
+        draftLeadMs: null,
+        planTool: null,
+        vetoPool: [],
+        vetoOrder: [],
+        undoStack: [],
+        sceneStatus: 'expired',
+      }
+    );
+  };
+
   assert.equal(res, null);
   assert.equal(volatileCleared, true);
   assert.equal(purgeHookFired, 1);
-  assert.equal(store.state.expired, true);
-  assert.equal(store.state.error?.code, 'EXPIRED');
-  assert.equal(store.state.view, null);
-  assert.equal(store.state.activeReplay, null);
-  assert.equal(store.state.compareReplay, null);
-  assert.equal(store.state.query.team, '');
-  assert.equal(store.state.lens, 'atlas');
-  assert.equal(store.state.source, 'evidence');
-  assert.equal(store.state.focalId, null);
-  assert.equal(store.state.selectedBeatKey, null);
-  assert.equal(store.state.draftLeadMs, null);
-  assert.equal(store.state.planTool, null);
-  assert.deepEqual(store.state.vetoPool, []);
-  assert.deepEqual(store.state.vetoOrder, []);
-  assert.deepEqual(store.state.undoStack, []);
-  assert.equal(store.getScene().status, 'expired');
+  assertPurged(store);
 
-  // Cursor locked and post-expiry mutators are strict no-ops
+  // Cursor locked and minor playback settings reset on locked reset; post-expiry mutators are strict no-ops
   cursor.play();
   assert.equal(cursor.getState().locked, true);
   assert.equal(cursor.getState().playing, false);
+  assert.equal(cursor.getState().speed, 1);
+  assert.equal(cursor.getState().skipGaps, false);
   store.setLens('weapon');
   store.setFocus('p99', 'b99');
   assert.equal(store.state.lens, 'atlas');
@@ -904,6 +947,248 @@ test('W10: guards stale out-of-order responses across identical-digest option to
   );
   fakeNow += 6000;
   visHandlers[0]();
-  assert.equal(store2.state.expired, true);
-  assert.equal(store2.state.error?.code, 'EXPIRED');
+  assertPurged(store2);
+});
+
+function collectBriefText(state, scene = null) {
+  const prevDoc = globalThis.document;
+  const makeNode = (tag) => ({
+    tag,
+    className: '',
+    textContent: '',
+    children: [],
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children.length = 0;
+      this.children.push(...nodes);
+    },
+  });
+  const flatten = (n) => [n.textContent, ...n.children.flatMap(flatten)].filter(Boolean).join('\n');
+  globalThis.document = { createElement: makeNode };
+  try {
+    const root = makeNode('section');
+    renderPrintBrief(root, state, scene);
+    return flatten(root);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+}
+
+function createRecordingCanvas(width = 1200, height = 700) {
+  const texts = [];
+  const strokes = [];
+  let pathOps = [];
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    font: '12px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    globalAlpha: 1,
+    save() {},
+    restore() {},
+    setTransform() {},
+    translate() {},
+    rotate() {},
+    clip() {},
+    setLineDash() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    drawImage() {},
+    beginPath() { pathOps = []; },
+    closePath() {},
+    rect() {},
+    roundRect() {},
+    arc() {},
+    quadraticCurveTo() {},
+    moveTo(x, y) { pathOps.push(['M', x, y]); },
+    lineTo(x, y) { pathOps.push(['L', x, y]); },
+    fill() {},
+    stroke() {
+      strokes.push({ lineWidth: this.lineWidth, strokeStyle: this.strokeStyle, ops: [...pathOps] });
+    },
+    measureText(s) { return { width: String(s).length * 7 }; },
+    fillText(text, x, y) { texts.push({ text: String(text), x, y }); },
+    strokeText() {},
+  };
+  return {
+    canvas: { width, height, style: {}, getContext: () => ctx },
+    texts,
+    strokes,
+  };
+}
+
+test('W11: P1-1 preserves exception role on Lin Carriers & Harbor hold->origin, never pairs same round, and clears unpaired compare', async () => {
+  const adapter = createFictionAdapter(2627);
+  const store = createWorkbenchState(adapter);
+
+  // Quarry Operator -> Carriers -> Lin (R9 is an exception of forward hold mark, R1 is supporting evidence)
+  await store.updateQuery({ map: 'quarry', layer: 'hold', phase: null, weapons: ['long-rifle'] });
+  const opProfile = store.state.view.profiles.find((p) => p.id === 'long-rifle');
+  const linContact = opProfile.contacts.find((c) => c.subject === 'p_lin');
+  assert.ok(linContact?.round, 'Lin contact round must exist in Quarry Operator profile');
+
+  await store.selectRound(linContact.round, { asCompare: false });
+  assert.equal(store.state.activeReplay.round.key, linContact.round);
+  assert.ok(store.state.compareReplay?.round?.key, 'Opposite supporting evidence must pair with Lin exception');
+  assert.notEqual(store.state.activeReplay.round.key, store.state.compareReplay.round.key);
+  const sceneLin = store.getScene();
+  assert.equal(sceneLin.primaryRole, 'exception');
+  assert.equal(sceneLin.pairedRole, 'evidence');
+  const briefLin = collectBriefText(store.state, sceneLin);
+  assert.match(briefLin, /Supporting evidence: Round 1 \| Comparable exception: Round 9/);
+  assert.doesNotMatch(briefLin, /Round 9 \| Comparable exception: Round 9/);
+
+  // Harbor hold -> origin must never pair R1 with R1
+  await store.updateQuery({ map: 'canal', layer: 'hold', phase: null, weapons: ['long-rifle'] });
+  await store.updateQuery({ map: 'canal', layer: 'origin', phase: 'prep', weapons: [] });
+  assert.ok(store.state.activeReplay?.round?.key);
+  if (store.state.compareReplay) {
+    assert.notEqual(store.state.activeReplay.round.key, store.state.compareReplay.round.key);
+  }
+  const harborPair = resolveEvidencePair(store.getSelectedMark(), store.state.activeReplay, store.state.compareReplay);
+  assert.equal(harborPair.hasPair, true);
+  assert.notEqual(harborPair.evidenceRound.key, harborPair.exceptionRound.key);
+
+  // Duplicate raw state passed directly to resolveEvidencePair & renderPrintBrief rejects self-pair
+  const mark = store.getSelectedMark();
+  const samePair = resolveEvidencePair(mark, store.state.activeReplay, store.state.activeReplay);
+  assert.equal(samePair.hasPair, false);
+  assert.equal(samePair.pairedRound, null);
+  const dupBrief = collectBriefText({ ...store.state, compareReplay: store.state.activeReplay });
+  assert.doesNotMatch(dupBrief, /Round (\d+) \| Comparable exception: Round \1/);
+});
+
+test('W12: P1-2 zero compare spoiler at 11200..12399 ms in both A-primary and B-primary drill orders; P2-2 LOS blocks occluded combat line', async () => {
+  const adapter = createFictionAdapter(2627);
+  const mapDef = FICTION_MAPS.quarry;
+
+  for (const primaryVariant of ['a', 'b']) {
+    const store = createWorkbenchState(adapter);
+    await store.refresh('boot');
+    store.setDrillVariant(primaryVariant);
+    store.setLocalUi({ compareActive: true, compareLatched: true }, 'compare');
+    const scene = store.getScene();
+
+    const rec = createRecordingCanvas(1200, 700);
+    const cam = createCamera(scene.primaryRound.bounds, 1200, 700, 32);
+    const canvasApi = createCadCanvas(rec.canvas, cam);
+    canvasApi.resize(1200, 700, 1);
+
+    for (const tMs of [11200, 12399]) {
+      rec.texts.length = 0;
+      canvasApi.render(store.state, mapDef, tMs, [], { scene });
+      const labels = rec.texts.map((t) => t.text);
+      assert.equal(labels.some((s) => s.includes('Screen held')), false, `${primaryVariant} @ ${tMs}ms must not spoil Screen held`);
+      assert.equal(labels.some((s) => s.includes('Soren → Voss')), false, `${primaryVariant} @ ${tMs}ms must not spoil kill caption`);
+    }
+
+    rec.texts.length = 0;
+    canvasApi.render(store.state, mapDef, 12400, [], { scene });
+    const labelsAt = rec.texts.map((t) => t.text);
+    assert.equal(labelsAt.some((s) => s.includes('Screen held')), true, `${primaryVariant} @ 12400ms must show Screen held`);
+    assert.equal(labelsAt.some((s) => s.includes('Soren → Voss')), true, `${primaryVariant} @ 12400ms must show kill caption`);
+  }
+
+  // P2-2: Occluded combat vector (2600,6150)->(3600,6150) across Quarry wall x=2700..3500 omits 2.25px line
+  const storeLos = createWorkbenchState(adapter);
+  await storeLos.refresh('boot');
+  const baseScene = storeLos.getScene();
+  const occludedRound = structuredClone(baseScene.primaryRound);
+  const killBeat = occludedRound.beats.find((b) => b.ref.ms === 12400 && b.type === 'kill');
+  killBeat.xy = [26000, 61500];
+  killBeat.victim = [36000, 61500];
+  const occludedScene = {
+    ...baseScene,
+    primary: { ...baseScene.primary, round: occludedRound },
+    primaryRound: occludedRound,
+    primaryEvents: buildEventIndex(occludedRound, baseScene.cues, { source: 'drill' }),
+  };
+
+  const recOcc = createRecordingCanvas(1200, 700);
+  const camOcc = createCamera(baseScene.primaryRound.bounds, 1200, 700, 32);
+  const apiOcc = createCadCanvas(recOcc.canvas, camOcc);
+  apiOcc.resize(1200, 700, 1);
+  apiOcc.render(storeLos.state, mapDef, 12400, [], { scene: occludedScene });
+  const combatStrokesOcc = recOcc.strokes.filter((s) => s.lineWidth === 2.25 && s.strokeStyle === '#0066CC');
+  assert.equal(combatStrokesOcc.length, 0, 'Wall-occluded combat vector must not draw 2.25px line');
+
+  // Unobstructed drill A combat vector draws 2.25px line
+  recOcc.strokes.length = 0;
+  apiOcc.render(storeLos.state, mapDef, 12400, [], { scene: baseScene });
+  const combatStrokesClear = recOcc.strokes.filter((s) => s.lineWidth === 2.25 && s.strokeStyle === '#0066CC');
+  assert.equal(combatStrokesClear.length, 1, 'Clear LOS combat vector must draw 2.25px line');
+});
+
+test('W13: P1-3 Foundry & Harbor print brief and callout copy never leak West Cut; P1-4 observedOnly mid-fetch never stalls loading', async () => {
+  const adapter = createFictionAdapter(2627);
+  const store = createWorkbenchState(adapter);
+
+  // Foundry origin & hold
+  await store.updateQuery({ map: 'foundry', layer: 'origin', phase: 'prep', weapons: [] });
+  const foundryOriginBrief = collectBriefText(store.state, store.getScene());
+  assert.match(foundryOriginBrief, /Clear Kiln Walk before entry/);
+  assert.doesNotMatch(foundryOriginBrief, /Clear West|West Cut/);
+  assert.match(resolveCalloutCopy(store.state).drillSummaryB, /Kiln Walk smoke/);
+
+  await store.updateQuery({ map: 'foundry', layer: 'hold', phase: null, weapons: ['long-rifle'] });
+  const foundryHoldBrief = collectBriefText(store.state, store.getScene());
+  assert.match(foundryHoldBrief, /Hold flash before Kiln Walk contact/);
+  assert.doesNotMatch(foundryHoldBrief, /West Cut/);
+
+  // Harbor origin (tied South Dock & Lock Gate) & hold
+  await store.updateQuery({ map: 'canal', layer: 'origin', phase: 'prep', weapons: [] });
+  const harborOriginBrief = collectBriefText(store.state, store.getScene());
+  assert.match(harborOriginBrief, /Check South Dock & Lock Gate/);
+  assert.doesNotMatch(harborOriginBrief, /Clear West|West Cut/);
+  assert.match(resolveCalloutCopy(store.state).drillSummaryB, /Lock Gate smoke/);
+
+  await store.updateQuery({ map: 'canal', layer: 'hold', phase: null, weapons: ['long-rifle'] });
+  const harborHoldBrief = collectBriefText(store.state, store.getScene());
+  assert.match(harborHoldBrief, /Hold flash before Lock Gate contact/);
+  assert.doesNotMatch(harborHoldBrief, /West Cut/);
+
+  // P1-4: Toggling observedOnly while queryView is in flight in local mode must NOT stall loading=true, view=null
+  let releaseSecondView;
+  let queryCount = 0;
+  const localAsyncAdapter = {
+    mode: 'local',
+    catalog: adapter.catalog,
+    initialQuery: { team: 'northline', map: 'quarry', leagues: ['circuit-alpha'], sides: ['defender'], layer: 'origin' },
+    async queryView(q, rev, opts) {
+      queryCount += 1;
+      if (queryCount === 2) {
+        await new Promise((r) => { releaseSecondView = r; });
+      }
+      return { ...(await adapter.queryView(q, rev, opts)), mode: 'local' };
+    },
+    async getReplay(ref, rev, digest, opts) {
+      return { ...(await adapter.getReplay(ref, rev, digest, opts)), mode: 'local' };
+    },
+  };
+
+  const localStore = createWorkbenchState(localAsyncAdapter);
+  await localStore.refresh('boot');
+  assert.equal(localStore.state.loading, false);
+  assert.ok(localStore.state.view);
+
+  const foundryPromise = localStore.updateQuery({ map: 'foundry' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(localStore.state.loading, true);
+  localStore.setLocalUi({ observedOnly: true }, 'observed-only');
+  releaseSecondView();
+  await foundryPromise;
+
+  assert.equal(localStore.state.loading, false, 'Loading must clear after mid-fetch observedOnly toggle');
+  assert.equal(localStore.state.observedOnly, true);
+  assert.equal(localStore.state.view?.query?.map, 'foundry');
+  assert.ok(localStore.state.activeReplay?.round?.key, 'Active replay must finish loading');
+  assert.equal(localStore.state.error, null);
 });

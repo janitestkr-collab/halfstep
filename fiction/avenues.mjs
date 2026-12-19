@@ -854,10 +854,7 @@ export function hasLineOfSightCm(p1Cm, p2Cm, options = {}) {
   const dy = p2Cm[1] - p1Cm[1];
   const hit = clipRayAgainstWorldCm(p1Cm, dx, dy, options);
   if (hit.t < 1 - 1e-6) return false;
-  if (options.outerShell && segmentCrossesOuterShellCm(p1Cm[0], p1Cm[1], p2Cm[0], p2Cm[1], options.outerShell)) {
-    return false;
-  }
-  return true;
+  return !(options.outerShell && segmentCrossesOuterShellCm(p1Cm[0], p1Cm[1], p2Cm[0], p2Cm[1], options.outerShell));
 }
 
 function wrapAngleRad(angle) {

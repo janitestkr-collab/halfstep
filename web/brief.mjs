@@ -7,7 +7,12 @@
  * Uses textContent strictly (zero innerHTML, zero local ID/coordinate/session leaks).
  */
 
-import { displayMapName, planWindow } from './scene.mjs';
+import {
+  displayMapName,
+  planWindow,
+  resolveCalloutCopy,
+  resolveEvidencePair,
+} from './scene.mjs';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -90,6 +95,7 @@ export function renderPrintBrief(container, state, scene = null) {
 
   // 2. Primary Call & Denominators (observed + unknown)
   const decisionBox = el('section', 'brief-section');
+  const calloutCopy = resolveCalloutCopy(state, view, mark);
   const denomText = mark
     ? (mark.stat.eligible > 0
       ? `Denominator: ${mark.stat.hits}/${mark.stat.eligible} eligible rounds (${Math.round((mark.stat.hits / mark.stat.eligible) * 100)}%) — ${mark.stat.observed} observed, ${mark.stat.unknown} unknown across ${mark.stat.series} series.`
@@ -97,19 +103,22 @@ export function renderPrintBrief(container, state, scene = null) {
     : 'Denominator: — (no eligible rounds in current filter).';
   decisionBox.append(
     el('h3', 'brief-heading', 'Primary Practice Call'),
-    el('p', 'brief-call', view.call?.action ?? 'Review supporting clips before committing utility'),
+    el('p', 'brief-call', calloutCopy.action),
     el('p', 'brief-meta', denomText)
   );
 
   // 3. Verified Evidence Pair (NEVER print scripted 5v5 drill as real evidence)
   const exceptionBox = el('section', 'brief-section');
-  const mainNum = state.activeReplay?.round?.number;
-  const compNum = state.compareReplay?.round?.number;
+  const pair = resolveEvidencePair(mark, state.activeReplay, state.compareReplay);
   let pairText;
-  if (mainNum != null && compNum != null) {
-    pairText = `Supporting evidence: Round ${mainNum} | Comparable exception: Round ${compNum} (compare at identical barrier clock).`;
-  } else if (mainNum != null) {
-    pairText = `Supporting evidence: Round ${mainNum} | No comparable exception in this filter.`;
+  if (pair.hasPair) {
+    pairText = `Supporting evidence: Round ${pair.evidenceRound.number} | Comparable exception: Round ${pair.exceptionRound.number} (compare at identical barrier clock).`;
+  } else if (pair.evidenceRound?.number != null) {
+    pairText = `Supporting evidence: Round ${pair.evidenceRound.number} | No comparable exception in this filter.`;
+  } else if (pair.exceptionRound?.number != null) {
+    pairText = `Comparable exception: Round ${pair.exceptionRound.number} | No comparable supporting evidence in this filter.`;
+  } else if (state.activeReplay?.round?.number != null) {
+    pairText = `Selected round: Round ${state.activeReplay.round.number} | No comparable exception in this filter.`;
   } else {
     pairText = 'No comparable exception in this filter.';
   }

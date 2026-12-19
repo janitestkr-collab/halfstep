@@ -12,6 +12,7 @@ import {
   planWindow,
   alignLeadMs,
   resolveScene,
+  resolveCalloutCopy,
 } from './scene.mjs';
 import { renderPrintBrief } from './brief.mjs';
 
@@ -96,29 +97,14 @@ function shortWeaponName(weaponId) {
   return WEAPON_SHORT_LABELS[weaponId] ?? String(weaponId);
 }
 
-function resolveOriginLocationName(mode, mapId, mark) {
-  if (mode !== 'fiction') {
-    return displayMapName(mode, mapId) || 'Active cell';
-  }
-  const cell = mark?.cell;
-  if (mapId === 'quarry') {
-    if (cell && cell[0] === 2 && cell[1] === 5) return 'West Cut';
-    if (cell && cell[0] >= 8 && cell[1] >= 6) return 'A Site';
-    if (cell && cell[0] >= 8 && cell[1] <= 4) return 'B Site';
-    if (cell && cell[0] >= 4 && cell[0] <= 7) return 'Central Islands';
-    return 'Quarry';
-  }
-  if (mapId === 'foundry') {
-    if (cell && cell[0] === 3 && cell[1] === 5) return 'Kiln Walk';
-    if (cell && cell[0] >= 7) return 'A Bay';
-    return 'Foundry';
-  }
-  if (mapId === 'canal') {
-    if (cell && cell[0] <= 3 && cell[1] >= 4) return 'Lock Gate';
-    if (cell && cell[1] <= 3) return 'South Dock';
-    return 'Harbor';
-  }
-  return displayMapName(mode, mapId);
+function canCompareScene(scene) {
+  return Boolean(
+    scene
+    && scene.status === 'ready'
+    && scene.primaryRound
+    && scene.pairedRound
+    && scene.primaryRound.key !== scene.pairedRound.key
+  );
 }
 
 function countActiveDetailFilters(query, observedOnly) {
@@ -731,39 +717,19 @@ export function createControls({
       return;
     }
 
-    const locName = resolveOriginLocationName(state.mode, state.query.map, mark);
+    const callout = resolveCalloutCopy(state, view, mark);
+    const locName = callout.locationName;
     const activeAb = state.query.abilities[0];
     const abLabel = activeAb ? (ABILITY_SHORT_LABELS[activeAb] ?? activeAb) : '';
     const kickerText = abLabel ? `${locName} \u00B7 ${abLabel}` : locName;
-
-    // Check Harbor tie (or any tie among top origin marks)
-    const originMarks = view.marks.filter((m) => m.kind === 'origin');
-    const isTopTie = originMarks.length >= 2
-      && originMarks[0].stat.hits > 0
-      && originMarks[0].stat.hits === originMarks[1].stat.hits
-      && (mark.key === originMarks[0].key || mark.key === originMarks[1].key);
+    const isTopTie = callout.isTopTie;
 
     const eligible = mark.stat.eligible;
     const ratioText = eligible > 0 ? `${mark.stat.hits}/${eligible}` : '—';
     const pctText = eligible > 0
       ? (isTopTie ? `Tied \u00B7 ${mark.stat.hits}/${eligible} each` : `${Math.round((mark.stat.hits / eligible) * 100)}%`)
       : 'no eligible rounds';
-
-    const isPrimaryMark = originMarks[0]?.key === mark.key;
-    let callText;
-    if (isTopTie) {
-      const locA = resolveOriginLocationName(state.mode, state.query.map, originMarks[0]);
-      const locB = resolveOriginLocationName(state.mode, state.query.map, originMarks[1]);
-      callText = locA && locB && locA !== locB
-        ? `Check ${locA} & ${locB}`
-        : `Check ${locName} (${mark.stat.hits}/${eligible})`;
-    } else if (isPrimaryMark && state.mode === 'fiction' && state.query.map !== 'quarry') {
-      callText = `Clear ${locName} before entry`;
-    } else if (isPrimaryMark && view.call?.action) {
-      callText = view.call.action;
-    } else {
-      callText = `${locName} \u00B7 ${mark.stat.observed} obs (${mark.stat.series} series)`;
-    }
+    const callText = callout.action;
 
     const headline = el('div', 'stat-headline');
     if (isTopTie) {
@@ -982,7 +948,7 @@ export function createControls({
     card.append(drawerBtn);
   }
 
-  function renderWeaponPanel(card, state, view) {
+  function renderWeaponPanel(card, state, view, scene = null) {
     card.classList.add('is-panel-mode');
     const isFiction = state.mode === 'fiction';
     const weaponChoices = isFiction
@@ -1186,7 +1152,9 @@ export function createControls({
       );
     }
 
-    card.append(createCompareButton(state));
+    if (canCompareScene(scene)) {
+      card.append(createCompareButton(state));
+    }
 
     const drawerBtn = el('button', 'btn-disclosure', 'Evidence and Economy');
     drawerBtn.type = 'button';
@@ -1229,9 +1197,10 @@ export function createControls({
       card.append(srcRow);
     }
 
+    const hasCompare = canCompareScene(scene);
     const pairDesc = scene?.source === 'drill'
       ? 'Pair: 5v5 drill A (Open lane) vs B (Screened entry)'
-      : scene?.pairedRound
+      : hasCompare
         ? `Pair: Evidence R${scene.primaryRound.number} vs R${scene.pairedRound.number}`
         : 'No comparable exception in this filter';
 
@@ -1240,7 +1209,9 @@ export function createControls({
       el('p', 'card-caption', pairDesc)
     );
 
-    card.append(createCompareButton(state));
+    if (hasCompare) {
+      card.append(createCompareButton(state));
+    }
   }
 
   function renderRehearsePanel(card, state, view, scene) {
@@ -1609,7 +1580,7 @@ export function createControls({
       return;
     }
     if (lens === 'weapon' || (lens === 'atlas' && state.query.layer === 'hold')) {
-      renderWeaponPanel(card, state, view);
+      renderWeaponPanel(card, state, view, activeScene);
       return;
     }
     if (ui.subView === 'impact-qa' || state.query.layer === 'estimate') {
@@ -1711,11 +1682,12 @@ export function createControls({
             });
             beatRow.append(pBtn);
           });
+          const calloutCopy = resolveCalloutCopy(state, state.view);
           const condLine = el(
             'p',
             'summary-note',
             isB
-              ? 'Changed conditions: deep hold, west smoke, earlier flash (scripted pair).'
+              ? calloutCopy.drillSummaryB
               : 'Observed sequence: forward hold on open lane (scripted pair).'
           );
           dom.eventFeedSummary.append(beatRow, condLine);
@@ -2118,8 +2090,9 @@ export function createControls({
 
       body.append(el('h3', 'drawer-subhead', 'Deterministic rule call'));
       const callMs = view.call?.ms != null ? `+${(view.call.ms / 1000).toFixed(1)} s` : 'n/a';
+      const calloutCopy = resolveCalloutCopy(state, view, mark);
       body.append(
-        el('p', 'drawer-callout', view.call?.action ?? 'No call in empty cohort'),
+        el('p', 'drawer-callout', view.call ? calloutCopy.action : 'No call in empty cohort'),
         el('p', 'drawer-note', `Rule: ${view.call?.rule ?? 'none'} | Drill time: ${callMs}`)
       );
 
@@ -2212,16 +2185,19 @@ export function createControls({
     ui.fillEl = fill;
     dom.scrubberVisual.append(fill);
 
-    const barrierTick = el('div', 'rail-barrier');
+    const barrierInRange = startMs <= 0 && endMs >= 0;
     const barrierPct = pct(0);
-    barrierTick.style.left = `${barrierPct}%`;
-    barrierTick.title = '0:00 Barrier';
-    dom.scrubberVisual.append(barrierTick);
+    if (barrierInRange) {
+      const barrierTick = el('div', 'rail-barrier');
+      barrierTick.dataset.barrierTick = 'true';
+      barrierTick.style.left = `${barrierPct.toFixed(4)}%`;
+      barrierTick.title = '0:00 Barrier';
+      dom.scrubberVisual.append(barrierTick);
+    }
 
     if (dom.barrierLabel) {
-      const inRange = startMs <= 0 && endMs >= 0;
-      dom.barrierLabel.hidden = !inRange;
-      if (inRange) {
+      dom.barrierLabel.hidden = !barrierInRange;
+      if (barrierInRange) {
         const clampedPct = Math.max(8, Math.min(92, barrierPct));
         dom.barrierLabel.style.left = `${clampedPct.toFixed(2)}%`;
       }
@@ -2346,8 +2322,8 @@ export function createControls({
     updateEventFeedHighlight(state, activeScene, cursorState.currentMs);
 
     // Update compare banner status dynamically as clock moves across shorter paired rounds
-    if (state.compareActive) {
-      const pairedRound = activeScene?.pairedRound ?? state.compareReplay?.round ?? null;
+    if (state.compareActive && canCompareScene(activeScene)) {
+      const pairedRound = activeScene?.pairedRound ?? null;
       const status = compare.getCompareStatus(pairedRound, cursorState.currentMs, {
         clipLabel: activeScene?.pairedClipLabel ?? undefined,
       });
@@ -2362,8 +2338,10 @@ export function createControls({
     }
   }
 
-  function syncLensHighlights(state) {
+  function syncLensHighlights(state, scene = null) {
     const isExpired = Boolean(state.expired || state.error?.code === 'EXPIRED');
+    const activeScene = isExpired ? null : (scene ?? ui.lastScene);
+    const hasComparePair = canCompareScene(activeScene);
     const activeLens = state.lens === 'atlas' && state.query.layer === 'hold'
       ? 'weapon'
       : (state.lens || 'atlas');
@@ -2383,12 +2361,14 @@ export function createControls({
       // Hide 5v5 drill shortcut in local mode
       if (isDrillBtn) {
         btn.hidden = state.mode !== 'fiction';
+      } else if (sub === 'hold-space') {
+        btn.hidden = isExpired || !hasComparePair;
       }
-      btn.disabled = isExpired;
+      btn.disabled = isExpired || (sub === 'hold-space' && !hasComparePair);
       const active = !isExpired && (
         (sub === 'impact-qa' && activeLens === 'atlas' && (state.query.layer === 'estimate' || ui.subView === 'impact-qa'))
         || (sub === 'heatmap' && activeLens === 'atlas' && state.query.layer === 'origin' && ui.subView === 'heatmap')
-        || (sub === 'hold-space' && state.compareActive)
+        || (sub === 'hold-space' && hasComparePair && state.compareActive)
         || (sub === 'drill-5v5' && state.source === 'drill' && activeLens === 'replay')
         || (sub === ui.subView && sub !== 'heatmap' && sub !== 'impact-qa')
       );
@@ -2432,6 +2412,10 @@ export function createControls({
       cancelAnimationFrame(ui.leadRafId);
       ui.leadRafId = null;
     }
+    ui.subView = 'heatmap';
+    ui.impactMode = 'geometry';
+    ui.calibrationN = 39;
+    ui.mobileSheetOpen = false;
     ui.pendingLeadMs = null;
     ui.preDragLeadMs = null;
     ui.lastScene = null;
@@ -2696,11 +2680,12 @@ export function createControls({
     const isExpired = Boolean(state.expired || state.error?.code === 'EXPIRED');
     const activeScene = isExpired ? null : getActiveScene(state, scene);
 
+    const showCompare = !isExpired && Boolean(state.compareActive) && canCompareScene(activeScene);
     if (dom.stage) {
-      dom.stage.classList.toggle('is-compare', !isExpired && Boolean(state.compareActive));
+      dom.stage.classList.toggle('is-compare', showCompare);
     }
 
-    syncLensHighlights(state);
+    syncLensHighlights(state, activeScene);
 
     // Top bar states
     const activeFilterCount = isExpired ? 0 : countActiveDetailFilters(state.query, state.observedOnly);
@@ -2763,8 +2748,8 @@ export function createControls({
     }
 
     // Center compare pill
-    if (!isExpired && state.compareActive) {
-      const pairedRound = activeScene?.pairedRound ?? state.compareReplay?.round ?? null;
+    if (showCompare) {
+      const pairedRound = activeScene?.pairedRound ?? null;
       const status = compare.getCompareStatus(pairedRound, cursorState.currentMs, {
         clipLabel: activeScene?.pairedClipLabel ?? undefined,
       });
@@ -2803,6 +2788,9 @@ export function createControls({
 
   function getRenderOptions(scene = null) {
     const state = store.state;
+    if (state.expired || state.error?.code === 'EXPIRED') {
+      return { impactMode: null, calibrationDemo: null, planOverlay: null };
+    }
     const activeScene = scene ?? ui.lastScene;
     const isImpact = ui.subView === 'impact-qa' || state.query.layer === 'estimate';
     let impactMode = null;

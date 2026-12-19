@@ -82,6 +82,205 @@ export function normalizeMapInput(mode, raw) {
 }
 
 /**
+ * Determine whether a round key belongs to a mark's supporting evidence or comparable exceptions.
+ * @param {any} mark
+ * @param {string | null | undefined} roundKey
+ * @returns {'evidence' | 'exception' | 'none'}
+ */
+export function getMarkRoundRole(mark, roundKey) {
+  if (!mark || !roundKey) return 'none';
+  if (Array.isArray(mark.evidence) && mark.evidence.some((e) => e.round === roundKey)) return 'evidence';
+  if (Array.isArray(mark.exceptions) && mark.exceptions.some((e) => e.round === roundKey)) return 'exception';
+  return 'none';
+}
+
+/**
+ * Validate and classify an active/compare replay pair against the active mark.
+ * Only pairs two rounds when their keys differ AND one is supporting evidence while the other is an exception.
+ *
+ * @param {any} mark
+ * @param {any} activeReplay
+ * @param {any} compareReplay
+ */
+export function resolveEvidencePair(mark, activeReplay, compareReplay) {
+  const activeRound = activeReplay?.round ?? null;
+  const compareRound = compareReplay?.round ?? null;
+  const activeKey = activeRound?.key ?? null;
+  const compareKey = compareRound?.key ?? null;
+  const activeRole = getMarkRoundRole(mark, activeKey);
+  const compareRole = getMarkRoundRole(mark, compareKey);
+  const distinct = Boolean(activeKey && compareKey && activeKey !== compareKey);
+  const hasPair = distinct && (
+    (activeRole === 'evidence' && compareRole === 'exception')
+    || (activeRole === 'exception' && compareRole === 'evidence')
+  );
+
+  if (hasPair) {
+    return {
+      hasPair: true,
+      activeRole,
+      compareRole,
+      evidenceRound: activeRole === 'evidence' ? activeRound : compareRound,
+      exceptionRound: activeRole === 'exception' ? activeRound : compareRound,
+      primaryRound: activeRound,
+      pairedRound: compareRound,
+    };
+  }
+
+  return {
+    hasPair: false,
+    activeRole,
+    compareRole: 'none',
+    evidenceRound: activeRole === 'evidence' ? activeRound : null,
+    exceptionRound: activeRole === 'exception' ? activeRound : null,
+    primaryRound: activeRound,
+    pairedRound: null,
+  };
+}
+
+/**
+ * Resolve location-accurate zone name for a map and mark cell (Quarry / Foundry / Harbor).
+ * @param {string} mode
+ * @param {string | null | undefined} mapId
+ * @param {any} [mark]
+ * @returns {string}
+ */
+export function resolveLocationName(mode, mapId, mark = null) {
+  if (mode !== 'fiction') {
+    return displayMapName(mode, mapId) || 'Active cell';
+  }
+  const cell = mark?.cell;
+  const isHold = mark?.kind === 'forward' || mark?.kind === 'deep' || mark?.kind === 'mixed' || mark?.kind === 'pixel';
+  if (mapId === 'quarry') {
+    if (cell && cell[0] === 2 && (cell[1] === 5 || cell[1] === 4)) return 'West Cut';
+    if (cell && cell[0] >= 8 && cell[1] >= 6) return 'A Site';
+    if (cell && cell[0] >= 8 && cell[1] <= 4) return 'B Site';
+    if (cell && cell[0] >= 4 && cell[0] <= 7) return 'Central Islands';
+    return isHold ? 'West Cut' : 'Quarry';
+  }
+  if (mapId === 'foundry') {
+    if (cell && cell[0] <= 4 && cell[1] >= 4) return 'Kiln Walk';
+    if (cell && cell[0] >= 7) return 'A Bay';
+    return isHold ? 'Kiln Walk' : 'Foundry';
+  }
+  if (mapId === 'canal') {
+    if (cell && cell[0] <= 3 && cell[1] >= 4) return 'Lock Gate';
+    if (cell && cell[1] <= 3) return 'South Dock';
+    return isHold ? 'Lock Gate' : 'Harbor';
+  }
+  return displayMapName(mode, mapId);
+}
+
+/**
+ * Shared pure callout copy resolver for card, rehearsal drawer, drill B summary, and print brief.
+ * Derives map-, cell-, layer-, and tie-accurate copy without altering v1 adapter JSON or digests.
+ *
+ * @param {any} state
+ * @param {any} [view]
+ * @param {any} [mark]
+ */
+export function resolveCalloutCopy(state, view = state?.view, mark = null) {
+  const mode = state?.mode ?? view?.mode ?? 'fiction';
+  const mapId = state?.query?.map ?? view?.query?.map ?? '';
+  const layer = state?.query?.layer ?? view?.query?.layer ?? 'origin';
+  const marks = Array.isArray(view?.marks) ? view.marks : [];
+  const selectedMark = mark
+    ?? marks.find((m) => m.key === state?.selectedMarkKey)
+    ?? marks[0]
+    ?? null;
+  const originMarks = marks.filter((m) => m.kind === 'origin');
+  const isTopTie = originMarks.length >= 2
+    && originMarks[0].stat.hits > 0
+    && originMarks[0].stat.hits === originMarks[1].stat.hits
+    && (!selectedMark || selectedMark.key === originMarks[0].key || selectedMark.key === originMarks[1].key);
+  const locationName = resolveLocationName(mode, mapId, selectedMark);
+  const tiedLocations = isTopTie
+    ? [
+        resolveLocationName(mode, mapId, originMarks[0]),
+        resolveLocationName(mode, mapId, originMarks[1]),
+      ]
+    : [];
+
+  const primaryLaneName = mode === 'fiction'
+    ? (mapId === 'quarry' ? 'West Cut' : mapId === 'foundry' ? 'Kiln Walk' : mapId === 'canal' ? 'Lock Gate' : (displayMapName(mode, mapId) || 'lane'))
+    : (displayMapName(mode, mapId) || 'lane');
+  const drillSummaryB = `Changed conditions: deep hold, ${primaryLaneName} smoke, earlier flash (scripted pair).`;
+
+  const rawAction = view?.call?.action ?? null;
+  const rule = view?.call?.rule ?? null;
+
+  if (!view || !selectedMark) {
+    return {
+      locationName,
+      primaryLaneName,
+      isTopTie: false,
+      tiedLocations: [],
+      action: rawAction ?? 'Review supporting clips before committing utility',
+      drillSummaryB,
+    };
+  }
+
+  if (mode !== 'fiction') {
+    return {
+      locationName,
+      primaryLaneName,
+      isTopTie,
+      tiedLocations,
+      action: rawAction ?? 'Review supporting clips before committing utility',
+      drillSummaryB,
+    };
+  }
+
+  let action;
+  if (rule === 'comp-utility-missing' || rawAction === 'No matching utility in this comp') {
+    action = 'No matching utility in this comp';
+  } else if (layer === 'hold') {
+    const holdMark = marks.find((m) => m.kind === 'forward' || m.kind === 'deep' || m.kind === 'mixed' || m.kind === 'pixel') ?? selectedMark;
+    const holdLane = resolveLocationName(mode, mapId, holdMark);
+    if (state?.selfScout || rule === 'self-scout-forward-hold') {
+      action = 'Vary early forward hold timing after first repetition';
+    } else if (typeof rawAction === 'string' && rawAction.toLowerCase().includes('recon')) {
+      action = `Rehearse recon sweep before ${holdLane} contact`;
+    } else {
+      action = `Hold flash before ${holdLane} contact`;
+    }
+  } else {
+    const isPrimaryMark = !originMarks[0] || originMarks[0].key === selectedMark.key;
+    if (isTopTie) {
+      const [locA, locB] = tiedLocations;
+      if (state?.selfScout || rule === 'self-scout-prep-origin') {
+        action = locA && locB && locA !== locB
+          ? `Vary ${locA} & ${locB} prep anchor on second repetition`
+          : `Vary ${locationName} prep anchor on second repetition`;
+      } else {
+        action = locA && locB && locA !== locB
+          ? `Check ${locA} & ${locB}`
+          : `Check ${locationName} (${selectedMark.stat.hits}/${selectedMark.stat.eligible})`;
+      }
+    } else if (isPrimaryMark) {
+      if (state?.selfScout || rule === 'self-scout-prep-origin') {
+        action = `Vary ${locationName} prep anchor on second repetition`;
+      } else if (mapId === 'quarry' && locationName === 'West Cut') {
+        action = 'Clear West before entry';
+      } else {
+        action = `Clear ${locationName} before entry`;
+      }
+    } else {
+      action = `${locationName} \u00B7 ${selectedMark.stat.observed} obs (${selectedMark.stat.series} series)`;
+    }
+  }
+
+  return {
+    locationName,
+    primaryLaneName,
+    isTopTie,
+    tiedLocations,
+    action,
+    drillSummaryB,
+  };
+}
+
+/**
  * Binary search for the largest index i with arr[i].ms <= tMs.
  * @param {Array<{ ms: number }>} arr
  * @param {number} tMs
@@ -662,6 +861,9 @@ export function resolveScene(state, adapter) {
     pairedCues: [],
     primaryEvents: null,
     pairedEvents: null,
+    primaryRole: 'none',
+    pairedRole: 'none',
+    hasComparePair: false,
     clipLabel: '',
     pairedClipLabel: null,
     aggregateLabel: buildAggregateLabel(state?.view, state?.selectedMarkKey),
@@ -714,6 +916,9 @@ export function resolveScene(state, adapter) {
         pairedCues,
         primaryEvents: buildEventIndex(primaryDrill.round, primaryCues, { source: 'drill' }),
         pairedEvents: buildEventIndex(pairedDrill.round, pairedCues, { source: 'drill' }),
+        primaryRole: 'drill',
+        pairedRole: 'drill',
+        hasComparePair: Boolean(pairedDrill?.round && pairedDrill.round.key !== primaryDrill.round.key),
         clipLabel: variant === 'b' ? '5v5 drill B' : '5v5 drill A',
         pairedClipLabel: variant === 'b' ? '5v5 drill A' : '5v5 drill B',
         aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey),
@@ -726,8 +931,10 @@ export function resolveScene(state, adapter) {
   }
 
   // Fallback to verified evidence replay
-  const primaryRound = state.activeReplay?.round ?? null;
-  const pairedRound = state.compareReplay?.round ?? null;
+  const activeMark = state.view.marks.find((m) => m.key === state.selectedMarkKey) ?? state.view.marks[0] ?? null;
+  const pair = resolveEvidencePair(activeMark, state.activeReplay, state.compareReplay);
+  const primaryRound = pair.primaryRound;
+  const pairedRound = pair.hasPair ? pair.pairedRound : null;
   if (!primaryRound) {
     return emptyScene('empty', fallbackReason ?? 'no_replay', 'evidence');
   }
@@ -766,6 +973,9 @@ export function resolveScene(state, adapter) {
     pairedCues: [],
     primaryEvents: buildEventIndex(primaryRound, [], { source: 'evidence' }),
     pairedEvents: pairedRound ? buildEventIndex(pairedRound, [], { source: 'evidence' }) : null,
+    primaryRole: pair.activeRole,
+    pairedRole: pair.compareRole,
+    hasComparePair: pair.hasPair,
     clipLabel: `Evidence R${primaryRound.number}`,
     pairedClipLabel: pairedRound ? `Evidence R${pairedRound.number}` : null,
     aggregateLabel: buildAggregateLabel(state.view, state.selectedMarkKey),
