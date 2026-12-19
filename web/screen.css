@@ -1,24 +1,21 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Apple Pro (custom) · surface: absolute · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · borderless CAD margins keep >=75% unobstructed drawing surface at 1440x900 */
-/* Hallmark · waive 7b · surface: absolute with WCAG AAA contrast · Halfstep Apple Pro CAD paper token requires pure white #FFFFFF */
-
 :root {
   --color-canvas: #F5F5F7;
-  --color-paper: #FFFFFF;
-  --color-surface-subtle: #EFEFF2;
-  --color-surface-hover: #E5E5EA;
-  --color-hairline: #E0E0E0;
-  --color-border-strong: #C7C7CC;
+  --color-paper: white;
+  --color-surface-subtle: #F0F2F5;
+  --color-surface-hover: #E6EAF0;
+  --color-hairline: rgba(15, 23, 42, 0.08);
+  --color-border-strong: #D0D6DE;
   --color-field-border: #86868B;
-  --color-ink: #1D1D1F;
-  --color-ink-muted: #515154;
+  --color-ink: #171D28;
+  --color-ink-muted: #525E70;
   --color-accent: #0066CC;
   --color-accent-hover: #0052A3;
-  --color-accent-ink: #FFFFFF;
+  --color-accent-ink: var(--color-paper);
   --color-accent-wash: rgba(0, 102, 204, 0.10);
   --color-accent-soft: rgba(0, 102, 204, 0.18);
   --color-focus: #0066CC;
-  --shadow-panel: 0 6px 20px rgba(29, 29, 31, 0.09);
+  --shadow-panel: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .045);
+  --shadow-control: 0 1px 2px rgba(15, 23, 42, .08);
   --shadow-thumb: 0 1px 3px rgba(29, 29, 31, 0.3);
 
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
@@ -38,7 +35,7 @@
   --bar-height: 48px;
   --lens-height: 56px;
   --rail-height: 76px;
-  --dur-micro: 120ms;
+  --dur-micro: 150ms;
   --dur-short: 150ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
@@ -82,6 +79,8 @@ body {
 
 body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
   grid-template-rows: var(--bar-height) var(--lens-height) minmax(0, 1fr) var(--rail-height);
   min-height: 100dvh;
 }
@@ -121,8 +120,13 @@ button,
 select,
 input {
   font-family: inherit;
+  font-variant-numeric: inherit;
   font-size: 13px;
   color: var(--color-ink);
+}
+
+button, select, input {
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), opacity var(--dur-short) var(--ease-out);
 }
 
 button {
@@ -131,7 +135,6 @@ button {
   border: 1px solid var(--color-hairline);
   background: var(--color-paper);
   border-radius: var(--radius-md);
-  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), opacity var(--dur-short) var(--ease-out);
 }
 
 button:hover:not(:disabled) {
@@ -171,6 +174,32 @@ main:focus-visible {
   z-index: var(--z-bar);
 }
 
+.cmd-center {
+  position: fixed;
+  bottom: calc(var(--rail-height) + 12px);
+  left: var(--space-4);
+  pointer-events: none;
+}
+
+.cmd-btn svg, .lens-icon {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cmd-btn svg { display: block; }
+.cmd-btn:has(svg) { display: inline-flex; align-items: center; gap: var(--space-2); }
+.cmd-btn[aria-expanded=true] { color: var(--color-accent); border-color: var(--color-accent-soft); }
+.cmd-left { flex: 1; }
+.cmd-left .cmd-select { max-width: 12em; }
+.cmd-btn.cmd-desktop-only:has(svg) { padding-inline: var(--space-2); }
+.cmd-left .cmd-divider:last-of-type { margin-left: auto; }
+.cmd-left .brand-lockup, #coach .brand-lockup { margin-right: var(--space-2); }
+
 .cmd-left,
 .cmd-center,
 .cmd-right {
@@ -188,6 +217,7 @@ main:focus-visible {
 }
 
 .brand-title {
+  letter-spacing: -.035em;
   margin: 0;
   font-size: 16px;
   line-height: 20px;
@@ -212,7 +242,7 @@ main:focus-visible {
   border-radius: var(--radius-sm);
   background: var(--color-paper);
   color: var(--color-ink);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   font-weight: 500;
   cursor: pointer;
@@ -225,7 +255,7 @@ main:focus-visible {
 .cmd-btn {
   min-height: 32px;
   padding: var(--space-1) var(--space-2);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   font-weight: 500;
 }
@@ -263,7 +293,7 @@ main:focus-visible {
   border-radius: var(--radius-pill);
   background: var(--color-surface-subtle);
   color: var(--color-ink-muted);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 18px;
   font-weight: 500;
   white-space: nowrap;
@@ -287,18 +317,28 @@ main:focus-visible {
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-2) var(--space-2) 52px;
   border-right: 1px solid var(--color-hairline);
-  background: var(--color-canvas);
+  background: var(--color-paper);
   min-width: 0;
 }
+
+.lens-icon {
+  position: absolute;
+  left: 18px;
+  width: 21px;
+  height: 21px;
+  color: var(--color-ink-muted);
+  pointer-events: none;
+}
+.lens-cell.is-active .lens-icon { color: var(--color-accent); }
 
 .lens-cell:last-child {
   border-right: 0;
 }
 
 .lens-cell.is-active {
-  background: var(--color-paper);
+  background: var(--color-accent-wash);
   box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 
@@ -311,7 +351,7 @@ main:focus-visible {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-muted);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 20px;
   font-weight: 500;
   text-align: left;
@@ -326,7 +366,7 @@ main:focus-visible {
 
 .lens-primary.is-active,
 .lens-cell.is-active .lens-primary {
-  color: var(--color-ink);
+  color: var(--color-accent-hover);
   font-weight: 600;
 }
 
@@ -412,7 +452,7 @@ main:focus-visible {
   display: none;
 }
 
-/* Left Borderless Margin Callout (<= 248x112 in default Atlas view) */
+/* Selection readout */
 .inspector-card {
   position: absolute;
   top: var(--space-6);
@@ -475,7 +515,7 @@ main:focus-visible {
   line-height: 28px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--color-ink);
+  color: var(--color-accent);
 }
 
 .stat-figure + .stat-pct::before {
@@ -518,7 +558,7 @@ main:focus-visible {
   margin-top: 2px;
 }
 
-.btn-primary {
+.btn-primary, #btn-play {
   min-height: 32px;
   padding: var(--space-1) var(--space-3);
   background: var(--color-accent);
@@ -530,7 +570,7 @@ main:focus-visible {
   font-weight: 600;
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled), #btn-play:hover {
   background: var(--color-accent-hover);
   border-color: var(--color-accent-hover);
 }
@@ -864,7 +904,7 @@ main:focus-visible {
 }
 
 /* =========================================================================
-   Right Borderless 3-Row Scrollable Event Feed (<= 248x132 at 1440x900)
+   Round events
    ========================================================================= */
 .event-feed {
   position: absolute;
@@ -1316,6 +1356,8 @@ main:focus-visible {
   font-weight: 600;
 }
 
+#btn-play { min-height: 38px; }
+
 .rail-btn.is-active {
   background: var(--color-accent-wash);
   border-color: var(--color-accent);
@@ -1350,6 +1392,7 @@ main:focus-visible {
 }
 
 .rail-scrubber-wrap {
+  container-type: inline-size;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -1376,6 +1419,16 @@ main:focus-visible {
   transform: translateX(-50%);
   pointer-events: none;
   white-space: nowrap;
+}
+
+@container (max-width: 900px) {
+  .rail-barrier-label {
+    position: static;
+    transform: none;
+    margin-right: auto;
+    border-left: 1px solid var(--color-border-strong);
+    padding-left: var(--space-2);
+  }
 }
 
 .rail-round {
@@ -1549,7 +1602,39 @@ main:focus-visible {
 /* =========================================================================
    200% Zoom / Narrow Desktop Wrap Support (allows vertical scroll, 0 clip)
    ========================================================================= */
-@media (max-width: 1120px) and (min-width: 761px) {
+@media (min-width: 761px) {
+  .inspector-card:not(.is-panel-mode), .event-feed {
+    width: 226px;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-hairline);
+    background: var(--color-paper);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+  }
+  .event-feed { max-height: calc(100% - 48px); }
+  .event-row-btn.is-active { background: var(--color-accent-wash); }
+}
+
+@media (max-width: 1300px) {
+  .cmd-bar, .cmd-left { gap: var(--space-1); }
+  .cmd-left .cmd-select { max-width: 9em; }
+  .cmd-btn { padding-inline: var(--space-1); }
+  .cmd-left .brand-lockup { margin-right: 0; }
+}
+
+@media (min-width: 1151px) and (max-height: 800px) {
+  :root {
+    --bar-height: 44px;
+    --lens-height: 44px;
+    --rail-height: 48px;
+  }
+  .lens-cell { padding-block: 2px; }
+  .inspector-card:not(.is-panel-mode), .event-feed { width: 212px; }
+  .scrubber-track { height: 24px; }
+  .event-row-btn { min-height: 28px; }
+}
+
+@media (max-width: 1150px) and (min-width: 761px) {
   body {
     height: auto;
     grid-template-rows: auto auto minmax(420px, 1fr) auto;
@@ -1564,6 +1649,10 @@ main:focus-visible {
   .cmd-left {
     flex-wrap: wrap;
   }
+
+  .lens-cell { padding-inline: var(--space-2); }
+  .lens-icon { display: none; }
+  .lens-primary { white-space: normal; }
 
   .time-rail {
     flex-wrap: wrap;
@@ -1603,7 +1692,9 @@ main:focus-visible {
     gap: var(--space-1);
   }
 
+  .cmd-left .cmd-btn.cmd-desktop-only,
   .cmd-desktop-only,
+  .lens-icon,
   .rail-desktop-only,
   .rail-barrier-label,
   .cmd-center,
@@ -1613,15 +1704,27 @@ main:focus-visible {
     display: none;
   }
 
-  .brand-lockup img {
+  .cmd-bar:has(#coach-open:not([hidden])) .brand-title,
+  .cmd-bar .mode-switch [aria-current], .cmd-btn svg + span {
     display: none;
   }
+
+  .cmd-bar .brand-lockup { margin-inline: var(--space-1); }
+  .cmd-left { justify-content: space-between; }
+  .cmd-btn:has(svg) { justify-content: center; }
+  .cmd-right {
+    position: absolute;
+    top: calc(var(--bar-height) + var(--lens-height) + 14px);
+    right: 10px;
+    pointer-events: none;
+  }
+  .cmd-right .provenance-pill { background: var(--color-paper); border: 1px solid var(--color-hairline); }
 
   .brand-title {
     font-size: 14px;
   }
 
-  .cmd-select {
+  .cmd-left .cmd-select {
     min-height: 36px;
     max-width: 72px;
     padding: 0 var(--space-1);
@@ -1654,7 +1757,7 @@ main:focus-visible {
   .event-feed {
     top: 4px;
     left: var(--space-2);
-    right: var(--space-2);
+    right: 120px;
     width: auto;
     max-width: none;
     max-height: none;
@@ -1714,7 +1817,7 @@ main:focus-visible {
     display: inline;
   }
 
-  /* 44px bottom call strip on mobile (leaves 72.0% at 360x800, 73.46% at 390x844) */
+  /* Selection strip and expanded bottom sheet */
   .inspector-card {
     top: auto;
     left: 0;
@@ -1740,7 +1843,8 @@ main:focus-visible {
 
   .inspector-card .callout-kicker {
     display: block;
-    max-width: 78px;
+    max-width: 100px;
+    white-space: normal;
     font-size: 12px;
     line-height: 16px;
     flex-shrink: 1;
@@ -1839,11 +1943,13 @@ main:focus-visible {
   }
 
   .rail-btn {
+    flex: 1;
     min-height: 44px;
     min-width: 44px;
     padding: 0 var(--space-2);
     font-size: 12px;
   }
+  #btn-play { min-height: 44px; padding-inline: var(--space-1); font-size: 12px; }
 
   .scrubber-track {
     height: 24px;
@@ -1868,6 +1974,38 @@ main:focus-visible {
     width: 100%;
     border-left: 0;
   }
+}
+
+/* Dock the short Atlas summary next to playback on portrait phones. */
+@media (min-width: 390px) and (max-width: 760px) and (min-height: 521px) {
+  .stage:not(.is-compare) .inspector-card:not(.is-panel-mode, .is-sheet-open):has(.stat-headline):has(.callout-actions) {
+    position: fixed;
+    z-index: calc(var(--z-bar) + 1);
+    left: var(--space-2);
+    right: 154px;
+    bottom: 45px;
+    width: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 0;
+    border: 0;
+    padding: 0;
+  }
+  .inspector-card .callout-kicker { max-width: none; max-height: 28px; line-height: 14px; }
+  .inspector-card .stat-headline { white-space: nowrap; }
+  .inspector-card .stat-figure, .inspector-card .stat-pct { line-height: 16px; }
+  .inspector-card .callout-actions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .inspector-card .callout-actions button { font-size: 12px; padding-inline: var(--space-1); }
+  .stage:not(.is-compare):has(.inspector-card:not(.is-panel-mode, .is-sheet-open, [hidden]) .stat-headline) ~ .time-rail .rail-controls {
+    width: 142px;
+    align-self: flex-end;
+  }
+  .rail-btn { padding-inline: var(--space-1); }
+  .event-feed { width: fit-content; max-width: calc(100% - 128px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
