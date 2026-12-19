@@ -10,21 +10,21 @@ Halfstep is a zero-runtime-dependency tactical CAD workbench (Node 24 ESM + nati
 
 ## Two Strictly Separated Modes
 
-Halfstep enforces a hard boundary between public synthetic assets and authorized local telemetry:
+Halfstep enforces a hard boundary between the public coaching tools and authorized local telemetry:
 
-| Aspect | Public Synthetic Demo (`dist/`) | Authorized Local Mode (`local/serve.mjs`) |
+| Aspect | Public Workbench (`dist/`) | Authorized Local Mode (`local/serve.mjs`) |
 | --- | --- | --- |
-| **Data source** | Deterministic Seed `2627` 40-round evidence fixture (`fiction/create.mjs`) plus isolated scripted 5v5 drill pairs (`fiction/drills.mjs`), never mixed in denominators or digests | Judge or participant's own local `STL_DATA_DIR` checkout (outside Git); scripted drills and calibrated demo are omitted |
+| **Data source** | Pro Brief aggregates, in-memory practice files, and deterministic Seed `2627` 40-round evidence fixture (`fiction/create.mjs`) plus isolated scripted 5v5 drill pairs (`fiction/drills.mjs`), never mixed in denominators or digests | Judge or participant's own local `STL_DATA_DIR` checkout (outside Git); scripted drills and calibrated demo are omitted |
 | **Map base layer** | Original architectural CAD floor plans (`Quarry`, `Foundry`, `Harbor` — internal key `canal`, 10 m scale bar vs 8 m analysis cells) | Monochrome empirical 2 m movement footprint (`>= 3` distinct rounds, `Unobserved` outside; never invents walls, sites, barriers, or sight cones) |
 | **Network calls** | Zero external requests, zero `localhost` / loopback references | Same-origin loopback (`127.0.0.1`) only; `Host`, `Origin`, per-process nonce, strict CSP, `Cache-Control: no-store` |
-| **Provenance badge** | `Synthetic example` visible on screen, replay, and print | `Local licensed` with fail-closed license-expiry and terms guards |
+| **Provenance badge** | `Synthetic example` for built-in evidence, GRID attribution on Pro Brief, separate practice board | `Local licensed` with fail-closed license-expiry and terms guards |
 | **Build artifact** | Pure static HTML/CSS/ESM with deterministic SHA-256 manifest | External private zstd-compressed shards (`../halfstep-private-cache`) |
 
-No GRID files, raw JSONL rows, starter CSVs, real match/team/player IDs, real data summaries, map-bounds tables, or Riot art assets exist anywhere in this repository or in `dist/`.
+No raw GRID files, starter CSVs, real match IDs, official map assets or team logos ship with the workbench.
 
 ---
 
-## Quickstart: Public Synthetic Demo (Zero Data Required)
+## Quickstart: Public Workbench (Zero Data Required)
 
 Requires **Node.js >= 24.0.0** (no `npm install` or `node_modules` needed).
 
@@ -41,6 +41,17 @@ npm run bench
 ```
 
 Serve `dist/` with any static HTTP server (or run the 3-tier Chrome QA harness `node qa/macro.mjs`, `node qa/meso.mjs`, `node qa/micro.mjs`).
+
+### Pro Brief and Drill Studio
+
+Open **Pro Brief** and choose a map and squad. Compare defender buys on Lotus or Corrode, look for 8 m cast origins on Haven and Pearl, or choose **All maps** for full-buy Operator win rates and early contact. These are derived observations across 82 series. **Start drill** carries the practice call onto a fictional floor.
+
+In **Drill Studio**, choose **New**, pick a floor, select a marker and click to place it. Click again at the same time to move it. Advance the clock for a new position. Pair a utility or Operator origin with a target to preview a wall-clipped cone or sightline. Enter a callout for the selected marker and time. **Play** holds each position until its next update. **Brief** jumps to individual cues.
+
+**Template** downloads a two-round example. Drop a CSV or JSON file into the studio or use **Load CSV / JSON**. Files stay in tab memory. **Save JSON** exports every round for later import. Save before refreshing.
+
+- CSV header `round,team,map,time,marker,x,y,callout` or a JSON array with those keys. One marker per row, one team and floor per round. Use strings for round IDs, team, map, marker and callout.
+- Use `quarry`, `foundry` or `canal` (Harbor), metres from the lower left, seconds after barrier (0–150 in tenths), and markers `A1`–`A5`, `D1`–`D5`, `U`/`Aim`, `Op`/`End`. Limit files to 2 MB and 5,000 rows. Callouts fit 160 characters on one line.
 
 ### First 10 Seconds on the Synthetic Board
 1. **0–3 s (1. Utility Atlas — First Decision):** Cold open on fictional **Quarry** (`5v5 drill A` paused at `+12.2 s`) displays the hatched 8 m West Cut origin cell (`14/20 · 70%`, `"Clear West before entry"`), 10 live actors (`D1–D5` solid cut triangles, `A1–A5` hollow diamonds), a clipped sight wedge, and the 3-row chronological event feed (`+10.8 Jun · Screen`, `+11.9 Kyle · Flash cast`, `+12.1 West screen clears`). Switch to **Impact QA** for analytical `Geometry QA` (`10.0 m · 0.500 s`) or the illustrative synthetic residuals `Calibrated demo` (`n=39 -> r95 1.90 m`, `n=18 -> Withheld`); production landing remains withheld in all modes.

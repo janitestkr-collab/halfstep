@@ -1,0 +1,149 @@
+@media screen {
+  #coach-open, #studio-open {
+    color: var(--color-accent);
+    font-weight: 600;
+    border-color: transparent;
+  }
+  #coach-open { order: 1; }
+  #coach {
+    padding: 0;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    color: var(--color-ink);
+    background: var(--color-canvas);
+    font-variant-numeric: tabular-nums;
+  }
+  #coach[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  #coach header, .coach-row, .coach-group, .pro-lead, .pro-action {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #coach header, .coach-row {
+    background: white;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--color-hairline);
+  }
+  #coach button, #coach select, #coach input {
+    min-height: 36px;
+    min-width: 0;
+    padding: 0 12px;
+    border: 1px solid var(--color-hairline);
+    border-radius: 8px;
+    background-color: white;
+    accent-color: var(--color-accent);
+  }
+  #coach button:hover:enabled { background-color: var(--color-surface-subtle); }
+  #coach button[aria-pressed], #coach-close { font-weight: 600; border-color: transparent; }
+  #coach button[aria-pressed=true] { background: var(--color-accent-wash); color: var(--color-accent); }
+  #coach #pro-practice, #coach #book-save, #coach #drill-play {
+    background: var(--color-accent);
+    color: white;
+    border: 0;
+    font-weight: 600;
+  }
+  #coach-close, .coach-row .coach-group { margin-left: auto; }
+  #pro { overflow: auto; }
+  .pro-inner { max-width: 1120px; margin: auto; padding: clamp(24px, 7vh, 84px) 32px 24px; }
+  .pro-lead, .pro-action { justify-content: space-between; gap: 20px; }
+  #pro h1 { margin: 4px 0; font-size: clamp(30px, 4vw, 50px); letter-spacing: -.045em; line-height: 1.12; }
+  #coach h2 { font-size: 19px; letter-spacing: -.02em; margin: 0; }
+  #pro p { color: var(--color-ink-muted); margin: 0; font-size: 14px; }
+  #pro-chart { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin: 32px 0 20px; }
+  #pro-chart section { border-radius: 16px; padding: 26px; background: white; }
+  #pro-chart section:only-child { grid-column: 1 / -1; }
+  #pro-chart h2 { margin-bottom: 20px; }
+  #pro-chart p { margin-top: 16px; font-size: 13px; }
+  .metric {
+    display: grid;
+    grid-template-columns: 112px 1fr 56px auto;
+    gap: 10px;
+    min-height: 42px;
+    align-items: center;
+  }
+  .metric > div { background: var(--color-surface-subtle); border-radius: 3px; }
+  .metric > div > div { height: 10px; min-width: 2px; border-radius: 3px; background: var(--color-field-border); }
+  .metric.focus { color: var(--color-accent); font-weight: 600; }
+  .metric.focus > div > div { background: var(--color-accent); }
+  .metric strong, .metric small { text-align: right; }
+  .metric small:not(:empty) { width: 50px; color: var(--color-ink-muted); font-size: 12px; }
+  .pro-action { border-left: 3px solid var(--color-accent); padding: 6px 20px; }
+  #pro #pro-call { color: var(--color-ink); margin-top: 6px; font-size: 16px; }
+  #pro footer { margin-top: 36px; }
+  #pro footer p { font-size: 12px; margin-top: 6px; }
+  #studio {
+    display: grid;
+    grid-template-rows: auto minmax(280px, 1fr) auto auto;
+    min-width: 0;
+    overflow: auto;
+  }
+  .board { position: relative; min-width: 0; }
+  #drill-board { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #drill-notice {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 94%;
+    background: rgba(255,255,255,.95);
+    border-radius: 8px;
+    padding: 6px 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  #drill-time, #drill-call { flex: 1; }
+  #seconds { width: 84px; }
+  #drill-brief {
+    position: absolute;
+    right: 12px;
+    top: 54px;
+    max-height: calc(100% - 66px);
+    width: min(310px, 95%);
+    overflow: auto;
+    border-radius: 12px;
+    background: white;
+    padding: 18px;
+    box-shadow: var(--shadow-panel);
+    overflow-wrap: anywhere;
+  }
+  #brief-list button { text-align: left; width: 100%; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 1240px) and (min-width: 761px) {
+    .cmd-bar { gap: 0; padding-inline: 4px; }
+    .cmd-left, .cmd-right { gap: 2px; }
+    .cmd-text-btn { padding-inline: 4px; }
+  }
+  @media (max-width: 800px) {
+    #pro-chart { grid-template-columns: 1fr; margin: 18px 0; }
+    #pro-chart section { padding: 16px; }
+    .pro-lead, .pro-action { align-items: flex-start; flex-direction: column; gap: 12px; }
+    .pro-inner { padding: 22px 14px; }
+    .metric { grid-template-columns: 98px minmax(0,1fr) 44px auto; gap: 6px; font-size: 13px; min-height: 34px; }
+    #coach header, .coach-row { padding: 3px 6px; gap: 4px; }
+    #coach button, #coach select, #coach input { min-height: 44px; font-size: 12px; padding: 0 6px; }
+    .coach-row { flex-wrap: wrap; }
+    .coach-row .coach-group { width: 100%; gap: 4px; }
+    .coach-row .coach-group button, #round-choice { flex: auto; }
+    #round-choice { max-width: 45%; }
+    #marker { width: 27%; }
+    #seconds { width: 62px; }
+    #drill-notice { font-size: 12px; top: 2px; }
+  }
+  @media (max-width: 760px) {
+    #coach-open:not([hidden]) + .brand-lockup { display: none; }
+    #coach-open { order: 0; }
+  }
+}
+@media print {
+  body:has(#coach[open]) > :not(#coach), #coach header, .coach-row, #pro-practice,
+  #studio[hidden], #pro[hidden], #drill-brief[hidden] { display: none !important; }
+  #coach[open] { position: static; border: 0; max-height: none; width: auto; }
+  #drill-board { width: 85%; }
+  #brief-list button { display: block; border: 0; background: white; }
+  .metric { display: flex; gap: 12px; }
+}

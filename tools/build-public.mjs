@@ -2,7 +2,7 @@
 /**
  * Deterministic public static builder (§8.1 & §9).
  * - Copies ONLY allowlisted public web + fiction assets into dist/.
- * - Enforces hard isolation: zero loopback.mjs, zero local/, zero source maps, zero real data refs.
+ * - Enforces hard isolation: zero loopback.mjs, zero local/, zero source maps, zero raw match records.
  * - Normalizes line endings and emits sorted SHA-256 manifest with zero timestamps so
  *   repeated builds produce byte-identical output and identical build SHA-256.
  */
@@ -20,6 +20,10 @@ const PUBLIC_FILES = [
   { src: 'web/screen.css', dst: 'screen.css' },
   { src: 'web/print.css', dst: 'print.css' },
   { src: 'web/mark.svg', dst: 'mark.svg' },
+  { src: 'web/coach.css', dst: 'coach.css' },
+  { src: 'web/studio.mjs', dst: 'studio.mjs' },
+  { src: 'web/pro.mjs', dst: 'pro.mjs' },
+  { src: 'web/playbook.mjs', dst: 'playbook.mjs' },
   { src: 'web/main.mjs', dst: 'main.mjs' },
   { src: 'web/scene.mjs', dst: 'scene.mjs' },
   { src: 'web/state.mjs', dst: 'state.mjs' },
@@ -58,7 +62,7 @@ function sha256Hex(buffer) {
 }
 
 function rewritePublicImports(dstRel, text) {
-  if (dstRel === 'canvas.mjs' || dstRel === 'footprint.mjs') {
+  if (['canvas.mjs', 'footprint.mjs', 'studio.mjs', 'playbook.mjs'].includes(dstRel)) {
     return text.replaceAll("'../fiction/avenues.mjs'", "'./fiction/avenues.mjs'");
   }
   if (dstRel === 'adapters/fiction.mjs') {
