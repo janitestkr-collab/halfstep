@@ -12,6 +12,7 @@ import { createPlaybackCursor } from './cursor.mjs';
 import { createCompareController } from './compare.mjs';
 import { createControls } from './controls.mjs';
 import { createAccessController } from './access.mjs';
+import { mountCoach } from './studio.mjs';
 
 const DRAG_THRESHOLD_PX = 4;
 
@@ -150,6 +151,11 @@ async function boot() {
       canvasApi.invalidateBase();
       drawNow();
     },
+  });
+
+  if (adapter.mode === 'fiction') mountCoach(() => {
+    cursor.pause();
+    compare.clear();
   });
 
   const controls = createControls({

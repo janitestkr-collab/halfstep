@@ -2,7 +2,7 @@
   "v": 1,
   "mode": "fiction",
   "seed": 2627,
-  "buildSha256": "fb9ad30b917c3e9799fcc190e39d4da6320a72177d6d83c57b3affd4537d522a",
+  "buildSha256": "7c1bd0d33e83ce46a13e6b7f718d75f2297913e7656ff6460be76ccc103fe9e3",
   "files": [
     {
       "path": "access.mjs",
@@ -28,6 +28,11 @@
       "path": "canvas.mjs",
       "bytes": 88722,
       "sha256": "49985e7516e2d774ad0b976115dd95dc4661ae13c1944dc1ee9f75499a62a852"
+    },
+    {
+      "path": "coach.css",
+      "bytes": 5797,
+      "sha256": "0b6d1a66fd70e6cc76592a6532dc83284494abdcf6050b9682a705463e1a4503"
     },
     {
       "path": "compare.mjs",
@@ -91,13 +96,13 @@
     },
     {
       "path": "index.html",
-      "bytes": 12121,
-      "sha256": "ed23e6eeed6df2fc8657e20b39a20607ca8d8b9037495d61749c2a948ecc8eff"
+      "bytes": 15380,
+      "sha256": "0404729c552dc7675c574e842f53fe6b374276456503c3aadea6dd0ec749c6db"
     },
     {
       "path": "main.mjs",
-      "bytes": 16761,
-      "sha256": "abfd558364ee23c021b0e1e82e7bc3ecaef473434f03045ed42c05dae4b71dda"
+      "bytes": 16905,
+      "sha256": "ef7771e09fd42aca59835ded9830275c85fefad8ebdc0cd0a429e2507fe2cc21"
     },
     {
       "path": "mark.svg",
@@ -105,9 +110,19 @@
       "sha256": "a74675cc30f8a3ec610d7bfe36eb98935f94c7a388585ebc518f39a085a67294"
     },
     {
+      "path": "playbook.mjs",
+      "bytes": 5074,
+      "sha256": "bd66656d4d75efd44be397282457121cc320c486af7f548702f91d723b5eae24"
+    },
+    {
       "path": "print.css",
       "bytes": 1995,
       "sha256": "56025d5885d619cfa0a702304f66c2f2f90694fa7d7a04843a820fe0462c20b3"
+    },
+    {
+      "path": "pro.mjs",
+      "bytes": 6505,
+      "sha256": "6446157391e1245945ad66d1b68365389167cf23d4a0eef9b01d10572cf88407"
     },
     {
       "path": "scene.mjs",
@@ -123,6 +138,11 @@
       "path": "state.mjs",
       "bytes": 33839,
       "sha256": "9fc90a5ea6833987d20d291f7b13d0025f06cee825fde35f0ae8a92aa0edef5e"
+    },
+    {
+      "path": "studio.mjs",
+      "bytes": 11819,
+      "sha256": "10478d7fa50a0b05c78aac0309c3edb6a99529b887abc8d620c271ff3f649cf7"
     }
   ]
 }

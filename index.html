@@ -8,6 +8,7 @@
   <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
   <link rel="stylesheet" href="./screen.css" media="screen">
+  <link rel="stylesheet" href="./coach.css">
   <link rel="stylesheet" href="./print.css" media="print">
 </head>
 <body>
@@ -16,6 +17,7 @@
 
   <header class="cmd-bar">
     <div class="cmd-left">
+      <button id="coach-open" class="cmd-btn" hidden>Pro Brief</button>
       <div class="brand-lockup">
         <img src="./mark.svg" alt="" width="18" height="18">
         <h1 class="brand-title">Halfstep</h1>
@@ -45,6 +47,7 @@
     </div>
 
     <div class="cmd-right">
+      <button id="studio-open" class="cmd-btn cmd-desktop-only" hidden>Drill Studio</button>
       <span id="provenance-pill" class="provenance-pill">Synthetic example</span>
     </div>
   </header>
@@ -239,6 +242,67 @@
 
   <section id="print-brief" class="print-brief" aria-label="One-page coaching print brief"></section>
 
+  <dialog id="coach" aria-label="Coaching workbench">
+    <header>
+      <button id="pro-tab">Pro Brief</button>
+      <button id="studio-tab">Drill Studio</button>
+      <button id="coach-close">Close</button>
+    </header>
+    <article id="pro">
+      <div class="pro-inner">
+        <div class="pro-lead">
+          <div><p>82 series · 207 games · 2,730 defender rounds</p><h1>Scout the defense</h1></div>
+          <div class="coach-group">
+            <select id="pro-map" aria-label="Scouting map"><option>Lotus</option><option>Corrode</option><option>Haven</option><option>Pearl</option><option>All maps</option></select>
+            <select id="pro-team" aria-label="Scouting squad"></select>
+          </div>
+        </div>
+        <div id="pro-chart"></div>
+        <section class="pro-action">
+          <div><h2>Practice call</h2><p id="pro-call"></p></div>
+          <button id="pro-practice">Start drill</button>
+        </section>
+        <footer>
+          <p>VCT Americas 2025 and GC NA Split 2 2026 · Available squads vary by map. Win rates are observational. Check the matchup and patch before changing buys.</p>
+          <p>Match data provided by GRID. Not endorsed by Riot Games.</p>
+        </footer>
+      </div>
+    </article>
+    <section id="studio" hidden aria-label="Local drill editor">
+      <div class="coach-row">
+        <select id="round-choice" aria-label="Scrim round"></select>
+        <button id="round-new">New</button>
+        <select id="floor" aria-label="Practice floor"><option value="quarry">Quarry</option><option value="foundry">Foundry</option><option value="canal">Harbor</option></select>
+        <div class="coach-group">
+          <button id="scrim-load">Load CSV / JSON</button>
+          <input type="file" id="scrim-file" accept=".csv,.json" hidden>
+          <button id="sample">Template</button>
+          <button id="book-save">Save JSON</button>
+        </div>
+      </div>
+      <div class="board">
+        <canvas id="drill-board" aria-label="Click the practice floor to place or move the selected marker"></canvas>
+        <div id="drill-notice" role="status"></div>
+        <div id="drill-brief" hidden>
+          <h2>Practice brief</h2>
+          <p id="brief-name"></p>
+          <div id="brief-list"></div>
+        </div>
+      </div>
+      <div class="coach-row" id="drill-edit">
+        <select id="marker" aria-label="Marker to place or move"></select>
+        <input id="drill-call" aria-label="Coaching callout" maxlength="160" placeholder="Callout for this marker">
+        <button id="remove-point">Remove</button>
+        <button id="undo-point">Undo</button>
+      </div>
+      <div class="coach-row">
+        <button id="drill-play">Play</button>
+        <input id="drill-time" type="range" min="0" max="150" step="0.1" value="0" aria-label="Practice timeline">
+        <input id="seconds" aria-label="Seconds after barrier" type="number" step="0.1" min="0" max="150" value="0">s
+        <button id="brief-toggle">Brief</button>
+      </div>
+    </section>
+  </dialog>
   <script type="module" src="./main.mjs"></script>
 </body>
 </html>
