@@ -2,7 +2,7 @@
   "v": 1,
   "mode": "fiction",
   "seed": 2627,
-  "buildSha256": "460bf8805880dc19b9dee1731611efb63202bd1fbfe47c4c6ae89e418df6e4d2",
+  "buildSha256": "bbb35b7316c7070a8af7fdf06bbf9f4f089ab7c1b50295e7c2b652c72a8a96a1",
   "files": [
     {
       "path": "access.mjs",
@@ -31,8 +31,8 @@
     },
     {
       "path": "coach.css",
-      "bytes": 8745,
-      "sha256": "945047bff6035b9fc06db4d474c4f0787eef7fcc6fdb2c42eed5c2a311f43aa3"
+      "bytes": 12754,
+      "sha256": "c53502bbab0ad87ffa00231bcd077d6c946a429f1d0d54cc5f8232c978aff75b"
     },
     {
       "path": "compare.mjs",
@@ -96,8 +96,8 @@
     },
     {
       "path": "index.html",
-      "bytes": 16419,
-      "sha256": "b902e1f3bcc286c9b184ae46e7fe162007f2d81c6b55db4799f7b2c9b34b460b"
+      "bytes": 18549,
+      "sha256": "022664ecf656e13a8f3933c8efd9c868c0278996b0e46f93fdcb91cdd8785f7b"
     },
     {
       "path": "main.mjs",
@@ -116,8 +116,8 @@
     },
     {
       "path": "print.css",
-      "bytes": 1995,
-      "sha256": "56025d5885d619cfa0a702304f66c2f2f90694fa7d7a04843a820fe0462c20b3"
+      "bytes": 1738,
+      "sha256": "9fa9fbdb980a7b87ab3b1d91ac8dd21caeadf000bbbf3925437ee1617a4bb7d6"
     },
     {
       "path": "pro.mjs",
@@ -131,8 +131,8 @@
     },
     {
       "path": "screen.css",
-      "bytes": 38001,
-      "sha256": "470d6bc7808dfa57e65836cc1b97280442aa0562d9c207c6a6035a88e4655c87"
+      "bytes": 42138,
+      "sha256": "09fbbb6d92cce243f0f1230d34e7bdabed73a197004bab960ba4c55239a092aa"
     },
     {
       "path": "state.mjs",

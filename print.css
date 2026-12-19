@@ -1,11 +1,8 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Apple Pro (custom) · surface: absolute · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · one-page monochrome print layout with visible Synthetic example provenance */
-
 :root {
   --print-ink: #1D1D1F;
   --print-muted: #515154;
   --print-rule: #D2D2D7;
-  --print-paper: #FFFFFF;
+  --print-paper: white;
   --print-accent: #0066CC;
   --print-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --space-2: 8px;
