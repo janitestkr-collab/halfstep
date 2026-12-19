@@ -518,6 +518,8 @@ export async function runMacroQa() {
       alignBtn.click();
     });
     await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('Timing overlaps'));
+    await page.sleep(140);
+    shots.push(await page.screenshot('lens4_rehearse_veto.png'));
 
     const afterLeadCheck = await page.eval(() => ({
       cam: window.__HALFSTEP_QA__.getCamera(),

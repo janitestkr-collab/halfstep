@@ -490,7 +490,12 @@ export function drawFictionBase(ctx, mapDef, camera, width, height, options = {}
     if (label.role === 'secondary' && zoom < 1.35) continue;
     if (label.role === 'title' && options.showTitle === false) continue;
 
-    const pt = camera.worldToScreen(label.x, label.y);
+    // On narrow mobile viewports, tuck North Fork cleanly below the narrow top notch so text never touches notch walls
+    const lx = label.x;
+    const ly = (width < 460 && mapDef.id === 'quarry' && label.text === 'North Fork')
+      ? 7920
+      : label.y;
+    const pt = camera.worldToScreen(lx, ly);
     const text = label.role === 'title'
       ? (displayMapName(mode, mapDef.id) || label.text)
       : label.text;
@@ -500,10 +505,10 @@ export function drawFictionBase(ctx, mapDef, camera, width, height, options = {}
       ctx.fillStyle = '#1D1D1F';
     } else if (label.role === 'site') {
       ctx.font = `600 12px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = '#3A3A3C';
+      ctx.fillStyle = '#5A5A5E';
     } else {
       ctx.font = `500 12px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = '#515154';
+      ctx.fillStyle = '#6E6E73';
     }
     ctx.fillText(text, pt.x, pt.y);
   }

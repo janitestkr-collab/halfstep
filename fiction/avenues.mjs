@@ -361,8 +361,8 @@ export const CANAL_MAP = Object.freeze({
     [9100, 1200],
     [6200, 1200],
     [6200, 950],
-    [2400, 950],
-    [2400, 1200],
+    [2700, 950],
+    [2700, 1200],
   ]),
   interiorBlocks: Object.freeze([
     // 0: West Dock pier (preserved verbatim)
@@ -387,7 +387,7 @@ export const CANAL_MAP = Object.freeze({
     { kind: 'dashed', role: 'barrier', from: [7800, 4200], to: [9200, 4200] },
     // Parallel quay edge lines & bridge expansion joints
     { kind: 'groove', from: [1650, 1600], to: [1650, 7300] },
-    { kind: 'groove', from: [2600, 1180], to: [6000, 1180] },
+    { kind: 'groove', from: [2800, 1180], to: [6000, 1180] },
     { kind: 'threshold', from: [4900, 4800], to: [6400, 4800] },
     { kind: 'threshold', from: [4900, 5600], to: [6400, 5600] },
     // Pier & Pump Deck steps + elevation hatches
@@ -977,7 +977,31 @@ export function clipSightConeCm(originCm, aimRad, options = {}) {
     };
   });
 
-  const polygon = [[ox, oy], ...rays.map((r) => r.endCm)];
+  const polygon = [[ox, oy]];
+  for (let i = 0; i < rays.length; i += 1) {
+    const pt = rays[i].endCm;
+    if (i > 0 && Array.isArray(outerShell) && outerShell.length >= 3) {
+      const prev = rays[i - 1].endCm;
+      const midX = (prev[0] + pt[0]) / 2;
+      const midY = (prev[1] + pt[1]) / 2;
+      if (!pointInPolygonCm(midX, midY, outerShell)) {
+        // Concave shell corner between adjacent rays: snap intermediate boundary point onto nearest shell vertex
+        let bestVertex = null;
+        let bestDist = Infinity;
+        for (const v of outerShell) {
+          const d = Math.hypot(v[0] - midX, v[1] - midY);
+          if (d < bestDist) {
+            bestDist = d;
+            bestVertex = v;
+          }
+        }
+        if (bestVertex) {
+          polygon.push([bestVertex[0], bestVertex[1]]);
+        }
+      }
+    }
+    polygon.push(pt);
+  }
   return {
     origin: [ox, oy],
     polygon,

@@ -8,15 +8,21 @@
  */
 
 import {
-  MAX_INTERP_GAP_MS,
-  MAX_INTERP_SPEED_MPS,
-  HOLLOW_HOLD_MS,
-  findSampleIndex,
+  MAX_INTERP_GAP_MS as SCENE_MAX_INTERP_GAP_MS,
+  MAX_INTERP_SPEED_MPS as SCENE_MAX_INTERP_SPEED_MPS,
+  HOLLOW_HOLD_MS as SCENE_HOLLOW_HOLD_MS,
+  findSampleIndex as sceneFindSampleIndex,
   classifySegment,
   hasValidXy,
 } from './scene.mjs';
 
-export { MAX_INTERP_GAP_MS, MAX_INTERP_SPEED_MPS, HOLLOW_HOLD_MS, findSampleIndex };
+export const MAX_INTERP_GAP_MS = SCENE_MAX_INTERP_GAP_MS;
+export const MAX_INTERP_SPEED_MPS = SCENE_MAX_INTERP_SPEED_MPS;
+export const HOLLOW_HOLD_MS = SCENE_HOLLOW_HOLD_MS;
+
+export function findSampleIndex(arr, tMs) {
+  return sceneFindSampleIndex(arr, tMs);
+}
 
 /**
  * Index a Round's samples by player for O(log n) binary search at 60fps.

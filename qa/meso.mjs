@@ -88,8 +88,10 @@ export async function runMesoQa() {
     // 5) Operator & Odin lens: $4,700+ step curve, Odin hides $4,700, Carriers, R9 ended at +43.0 s
     await page.eval(() => document.querySelector('[data-sub-btn="threshold"]').click());
     await page.waitFor(() => Boolean(document.querySelector('.step-curve-svg')));
+    await page.sleep(140);
     const opThreshText = await page.eval(() => document.getElementById('inspector-card').textContent);
     assert.match(opThreshText, /4,700/);
+    shots.push(await page.screenshot('lens2_economy_4700.png'));
 
     await page.eval(() => {
       const odinBtn = [...document.querySelectorAll('#inspector-card button')].find((b) => b.textContent.includes('Odin'));
@@ -129,6 +131,9 @@ export async function runMesoQa() {
       sel.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('4/6'));
+    const foundryCardText = await page.eval(() => document.getElementById('inspector-card').textContent);
+    assert.match(foundryCardText, /Clear Kiln Walk before entry/);
+    assert.doesNotMatch(foundryCardText, /Clear West before entry/);
     await page.eval(() => {
       window.__HALFSTEP_QA__.seek(12400);
       document.querySelector('[data-sub-btn="hold-space"]').click();
@@ -170,6 +175,7 @@ export async function runMesoQa() {
     assert.equal(harborInfo.mapLabel, 'Harbor', 'Fiction canal must display as Harbor');
     assert.match(harborInfo.cardText, /3\/6/);
     assert.match(harborInfo.cardText, /Tied/);
+    assert.doesNotMatch(harborInfo.cardText, /Clear West before entry/);
 
     await page.eval(() => {
       window.__HALFSTEP_QA__.seek(12400);

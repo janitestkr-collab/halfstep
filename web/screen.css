@@ -1357,6 +1357,7 @@ main:focus-visible {
 }
 
 .rail-meta {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1368,7 +1369,16 @@ main:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.rail-barrier-label {
+  position: absolute;
+  left: 23.08%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 .rail-round {
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1576,6 +1586,11 @@ main:focus-visible {
     min-width: 44px;
     padding: 0 var(--space-1);
     font-size: 12px;
+  }
+
+  .cmd-bar button:focus-visible,
+  .cmd-bar select:focus-visible {
+    outline-offset: -2px;
   }
 
   .provenance-pill {

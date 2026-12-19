@@ -375,6 +375,7 @@ export function createControls({
     skipGapsBtn: document.getElementById('btn-skip-gaps'),
     scrubber: document.getElementById('time-scrubber'),
     scrubberVisual: document.getElementById('scrubber-visual'),
+    barrierLabel: document.querySelector('.rail-barrier-label'),
     timeReadout: document.getElementById('time-readout'),
     roundReadout: document.getElementById('round-readout'),
     sourceToggleBtn: document.getElementById('btn-source-toggle'),
@@ -416,6 +417,8 @@ export function createControls({
     lastFeedEnded: null,
     lastTimeText: '',
     lastCompareText: '',
+    lastNoticeText: '',
+    noticeTimerId: null,
     boundCompareCleanups: [],
   };
 
@@ -747,9 +750,20 @@ export function createControls({
       : 'no eligible rounds';
 
     const isPrimaryMark = originMarks[0]?.key === mark.key;
-    const callText = isPrimaryMark && view.call?.action
-      ? view.call.action
-      : `${locName} \u00B7 ${mark.stat.observed} obs (${mark.stat.series} series)`;
+    let callText;
+    if (isTopTie) {
+      const locA = resolveOriginLocationName(state.mode, state.query.map, originMarks[0]);
+      const locB = resolveOriginLocationName(state.mode, state.query.map, originMarks[1]);
+      callText = locA && locB && locA !== locB
+        ? `Check ${locA} & ${locB}`
+        : `Check ${locName} (${mark.stat.hits}/${eligible})`;
+    } else if (isPrimaryMark && state.mode === 'fiction' && state.query.map !== 'quarry') {
+      callText = `Clear ${locName} before entry`;
+    } else if (isPrimaryMark && view.call?.action) {
+      callText = view.call.action;
+    } else {
+      callText = `${locName} \u00B7 ${mark.stat.observed} obs (${mark.stat.series} series)`;
+    }
 
     const headline = el('div', 'stat-headline');
     if (isTopTie) {
@@ -1539,6 +1553,11 @@ export function createControls({
   function renderInspectorCard(state, scene = null) {
     const card = dom.inspectorCard;
     if (!card) return;
+    if (ui.noticeTimerId != null && typeof clearTimeout !== 'undefined') {
+      clearTimeout(ui.noticeTimerId);
+      ui.noticeTimerId = null;
+    }
+    ui.lastNoticeText = '';
     releaseDynamicCompareTriggers();
     card.replaceChildren();
     card.classList.remove('is-panel-mode', 'is-sheet-open');
@@ -2194,9 +2213,19 @@ export function createControls({
     dom.scrubberVisual.append(fill);
 
     const barrierTick = el('div', 'rail-barrier');
-    barrierTick.style.left = `${pct(0)}%`;
+    const barrierPct = pct(0);
+    barrierTick.style.left = `${barrierPct}%`;
     barrierTick.title = '0:00 Barrier';
     dom.scrubberVisual.append(barrierTick);
+
+    if (dom.barrierLabel) {
+      const inRange = startMs <= 0 && endMs >= 0;
+      dom.barrierLabel.hidden = !inRange;
+      if (inRange) {
+        const clampedPct = Math.max(8, Math.min(92, barrierPct));
+        dom.barrierLabel.style.left = `${clampedPct.toFixed(2)}%`;
+      }
+    }
 
     for (const tick of scene?.primaryEvents?.ticks ?? []) {
       const marker = el(
@@ -2415,6 +2444,11 @@ export function createControls({
     ui.lastFeedEnded = null;
     ui.lastTimeText = '';
     ui.lastCompareText = '';
+    if (ui.noticeTimerId != null && typeof clearTimeout !== 'undefined') {
+      clearTimeout(ui.noticeTimerId);
+      ui.noticeTimerId = null;
+    }
+    ui.lastNoticeText = '';
     releaseDynamicCompareTriggers();
     clearFilterSelects();
     dom.eventFeedList?.replaceChildren();
@@ -2703,7 +2737,27 @@ export function createControls({
     if (!isExpired && state.notice) {
       dom.noticeBanner.hidden = false;
       dom.noticeBanner.textContent = state.notice;
+      if (state.notice !== ui.lastNoticeText) {
+        ui.lastNoticeText = state.notice;
+        if (ui.noticeTimerId != null && typeof clearTimeout !== 'undefined') {
+          clearTimeout(ui.noticeTimerId);
+          ui.noticeTimerId = null;
+        }
+        if (state.notice === 'Filters and rehearsal reset.' || state.notice === 'Restored previous state.') {
+          ui.noticeTimerId = setTimeout(() => {
+            ui.noticeTimerId = null;
+            if (store.state.notice === ui.lastNoticeText) {
+              dom.noticeBanner.hidden = true;
+            }
+          }, 2400);
+        }
+      }
     } else {
+      ui.lastNoticeText = '';
+      if (ui.noticeTimerId != null && typeof clearTimeout !== 'undefined') {
+        clearTimeout(ui.noticeTimerId);
+        ui.noticeTimerId = null;
+      }
       dom.noticeBanner.hidden = true;
       dom.noticeBanner.textContent = '';
     }

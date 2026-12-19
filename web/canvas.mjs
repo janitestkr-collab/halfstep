@@ -656,6 +656,19 @@ function collectMapAvoidBoxes(ctx, mapDef, cam) {
   return { labelBoxes, obstacleBoxes };
 }
 
+function formatGapRangeLabel(startMs, endMs) {
+  if (endMs == null || !Number.isFinite(endMs)) {
+    return `gap \u00B7 ${formatElapsedMs(startMs)}`;
+  }
+  const s = Math.trunc(startMs);
+  const e = Math.trunc(endMs);
+  if ((s >= 0 && e >= 0) || (s < 0 && e < 0)) {
+    const sign = s < 0 ? '-' : '+';
+    return `gap \u00B7 ${sign}${(Math.abs(s) / 1000).toFixed(1)}\u2013${(Math.abs(e) / 1000).toFixed(1)} s`;
+  }
+  return `gap \u00B7 ${formatElapsedMs(s)}\u2013${formatElapsedMs(e)}`;
+}
+
 function chooseCleanBox(anchorX, anchorY, w, h, {
   occupiedBoxes = [],
   obstacleBoxes = [],
@@ -664,44 +677,64 @@ function chooseCleanBox(anchorX, anchorY, w, h, {
   viewportH = 700,
   offset = 14,
   requireClear = false,
+  allowSecondRing = false,
 } = {}) {
-  // 8-direction deterministic candidate evaluation (§5)
-  const candidates = [
-    { x: anchorX + offset, y: anchorY - h / 2 },
-    { x: anchorX + offset * 0.75, y: anchorY - h - 7 },
-    { x: anchorX + offset * 0.75, y: anchorY + 7 },
-    { x: anchorX - w / 2, y: anchorY - h - offset * 0.75 },
-    { x: anchorX - w / 2, y: anchorY + offset * 0.75 },
-    { x: anchorX - offset - w, y: anchorY - h / 2 },
-    { x: anchorX - offset * 0.75 - w, y: anchorY - h - 7 },
-    { x: anchorX - offset * 0.75 - w, y: anchorY + 7 },
+  const buildRing = (r) => [
+    { x: anchorX + r, y: anchorY - h / 2 },
+    { x: anchorX + r * 0.75, y: anchorY - h - Math.max(7, r * 0.5) },
+    { x: anchorX + r * 0.75, y: anchorY + Math.max(7, r * 0.5) },
+    { x: anchorX - w / 2, y: anchorY - h - r * 0.75 },
+    { x: anchorX - w / 2, y: anchorY + r * 0.75 },
+    { x: anchorX - r - w, y: anchorY - h / 2 },
+    { x: anchorX - r * 0.75 - w, y: anchorY - h - Math.max(7, r * 0.5) },
+    { x: anchorX - r * 0.75 - w, y: anchorY + Math.max(7, r * 0.5) },
   ];
-  let best = null;
-  let bestScore = Infinity;
 
-  for (const cand of candidates) {
-    const box = { x: cand.x, y: cand.y, w, h };
-    const outOfBounds = box.x < 8 || box.y < 8 || box.x + box.w > viewportW - 8 || box.y + box.h > viewportH - 8;
-    let score = outOfBounds ? 1000 : 0;
-    for (const occ of occupiedBoxes) {
-      if (boxesOverlap(box, occ)) score += 120;
+  const evalRing = (r) => {
+    let best = null;
+    let bestScore = Infinity;
+    for (const cand of buildRing(r)) {
+      const box = { x: cand.x, y: cand.y, w, h };
+      const outOfBounds = box.x < 8 || box.y < 8 || box.x + box.w > viewportW - 8 || box.y + box.h > viewportH - 8;
+      let score = outOfBounds ? 1000 : 0;
+      for (const occ of occupiedBoxes) {
+        if (boxesOverlap(box, occ)) score += 120;
+      }
+      if (outerShellScreen) {
+        const leftIn = pointInScreenPoly(box.x + 2, box.y + box.h / 2, outerShellScreen);
+        const rightIn = pointInScreenPoly(box.x + box.w - 2, box.y + box.h / 2, outerShellScreen);
+        if (!leftIn || !rightIn) score += 25;
+      }
+      for (const obs of obstacleBoxes) {
+        if (boxesOverlap(box, obs)) score += 12;
+      }
+      if (score === 0) return { box, score: 0 };
+      if (score < bestScore) {
+        bestScore = score;
+        best = box;
+      }
     }
-    if (outerShellScreen) {
-      const leftIn = pointInScreenPoly(box.x + 2, box.y + box.h / 2, outerShellScreen);
-      const rightIn = pointInScreenPoly(box.x + box.w - 2, box.y + box.h / 2, outerShellScreen);
-      if (!leftIn || !rightIn) score += 25;
-    }
-    for (const obs of obstacleBoxes) {
-      if (boxesOverlap(box, obs)) score += 12;
-    }
-    if (score === 0) return box;
-    if (score < bestScore) {
-      bestScore = score;
-      best = box;
-    }
+    return { box: best, score: bestScore };
+  };
+
+  const first = evalRing(offset);
+  if (first.score < 120) {
+    return { ...first.box, usedSecondRing: false };
   }
-  if (requireClear && bestScore >= 120) return null;
-  return best;
+  if (allowSecondRing) {
+    const second = evalRing(offset + 18);
+    if (second.score < 120) {
+      return { ...second.box, usedSecondRing: true };
+    }
+    if (!requireClear) {
+      return second.score < first.score
+        ? { ...second.box, usedSecondRing: true }
+        : { ...first.box, usedSecondRing: false };
+    }
+    return null;
+  }
+  if (requireClear && first.score >= 120) return null;
+  return first.box ? { ...first.box, usedSecondRing: false } : null;
 }
 
 function drawLabelItem(ctx, item, env) {
@@ -718,8 +751,8 @@ function drawLabelItem(ctx, item, env) {
   ctx.save();
   ctx.font = `${fontWeight} ${fontSize}px ${UI_FONT_FAMILY}`;
   const textW = ctx.measureText(item.text).width;
-  const padX = item.pill ? 8 : 4;
-  const h = item.pill ? 23 : 17;
+  const padX = item.pill ? 8 : 5;
+  const h = item.pill ? 23 : 18;
   const w = textW + padX * 2;
 
   const box = chooseCleanBox(item.x, item.y, w, h, {
@@ -730,6 +763,7 @@ function drawLabelItem(ctx, item, env) {
     viewportH,
     offset: item.offset ?? 14,
     requireClear: Boolean(item.requireClear),
+    allowSecondRing: Boolean(item.allowSecondRing),
   });
 
   if (!box) {
@@ -739,14 +773,15 @@ function drawLabelItem(ctx, item, env) {
 
   occupiedBoxes.push({ x: box.x - 3, y: box.y - 3, w: box.w + 6, h: box.h + 6 });
 
-  // Optional leader line when pulled away from an occluded anchor (e.g. heatmap cell over wall)
-  if (item.leaderTo) {
+  // Optional leader line when pulled away from an occluded anchor or placed in 2nd-ring fallback
+  const leaderOrigin = item.leaderTo ?? (box.usedSecondRing ? { x: item.x, y: item.y } : null);
+  if (leaderOrigin) {
     const cx = box.x + box.w / 2;
     const cy = box.y + box.h / 2;
-    ctx.strokeStyle = '#6E6E73';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#8E8E93';
+    ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.moveTo(item.leaderTo.x, item.leaderTo.y);
+    ctx.moveTo(leaderOrigin.x, leaderOrigin.y);
     ctx.lineTo(cx, cy);
     ctx.stroke();
   }
@@ -759,9 +794,12 @@ function drawLabelItem(ctx, item, env) {
     ctx.fill();
     ctx.stroke();
   } else {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
-    traceRoundedRect(ctx, box.x, box.y, box.w, box.h, 4);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.strokeStyle = 'rgba(29, 29, 31, 0.08)';
+    ctx.lineWidth = 0.75;
+    traceRoundedRect(ctx, box.x, box.y, box.w, box.h, 5);
     ctx.fill();
+    ctx.stroke();
   }
 
   ctx.fillStyle = item.accent ? '#FFFFFF' : (item.color ?? '#1D1D1F');
@@ -1432,9 +1470,10 @@ function drawOriginHeatmapLayer(ctx, state, mapDef, round, cam, vp, paintedHotsp
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
-      ctx.strokeStyle = '#0066CC';
-      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(0, 102, 204, 0.72)';
+      ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.restore();
     }
@@ -2059,8 +2098,8 @@ export function createCadCanvas(canvasEl, camera) {
     if (isEstimateView) {
       drawImpactQaLayer(ctx, state, round, tMs, vpCam, options, labelQueue);
     } else {
-      // Layer 2: Floor-masked 8m origin heatmap (Atlas / Origin layer, primary pane)
-      const showHeatmap = !isPaired && (state.query?.layer === 'origin' || state.lens === 'atlas');
+      // Layer 2: Floor-masked 8m origin heatmap (Atlas / Origin layer; hidden on drill Split Compare for symmetric 1:1 panes)
+      const showHeatmap = !isPaired && !(compareActive && isDrill) && (state.query?.layer === 'origin' || state.lens === 'atlas');
       if (showHeatmap) {
         drawOriginHeatmapLayer(ctx, state, mapDef, round, vpCam, vp, paintedHotspots, occupiedBoxes, labelQueue);
       }
@@ -2380,6 +2419,7 @@ export function createCadCanvas(canvasEl, camera) {
             pill: false,
             offset: 12,
             requireClear: !isFocal,
+            allowSecondRing: true,
           });
         }
 
@@ -2388,9 +2428,7 @@ export function createCadCanvas(canvasEl, camera) {
         // Genuine focal gap label (at most one, never reveals future recovery timestamp before tMs reaches it!)
         if (focalGapBreaks.length > 0) {
           const latestGap = focalGapBreaks[focalGapBreaks.length - 1];
-          const gapText = latestGap.endMs != null
-            ? `gap · ${formatElapsedMs(latestGap.startMs)}–${formatElapsedMs(latestGap.endMs)}`
-            : `gap · ${formatElapsedMs(latestGap.startMs)}`;
+          const gapText = formatGapRangeLabel(latestGap.startMs, latestGap.endMs);
           labelQueue.push({
             priority: 3,
             x: latestGap.exitPt.x,
