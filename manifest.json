@@ -2,7 +2,7 @@
   "v": 1,
   "mode": "fiction",
   "seed": 2627,
-  "buildSha256": "b6cc46c785a1e27eaf897a62d6989a0fdbe6aaf76cfff84a2c2b9a4bcd484786",
+  "buildSha256": "fb9ad30b917c3e9799fcc190e39d4da6320a72177d6d83c57b3affd4537d522a",
   "files": [
     {
       "path": "access.mjs",
@@ -11,13 +11,13 @@
     },
     {
       "path": "adapters/fiction.mjs",
-      "bytes": 16571,
-      "sha256": "4b7d414e9693e1d7afa5c9932bb317635ec7a99738e36c0b40c6d412daa62667"
+      "bytes": 17058,
+      "sha256": "5328ed02543f36ce54971d564107f913b7cf2a4225455a7e89ca78112d530d64"
     },
     {
       "path": "brief.mjs",
-      "bytes": 3642,
-      "sha256": "be29360a9ee195c3d82b5081e58ec9405768d4fa9cc9756689d024a3f9dc4b5c"
+      "bytes": 10455,
+      "sha256": "b60f724f28047d29ce153dacc4c6eaf5e8a988e429e9268552ffe76b3f53f6f1"
     },
     {
       "path": "camera.mjs",
@@ -26,13 +26,13 @@
     },
     {
       "path": "canvas.mjs",
-      "bytes": 33670,
-      "sha256": "40f860b4e15dff7fd1a405f6efcadbd29bc5cba8cf199da2db41f403d46fbb1a"
+      "bytes": 88722,
+      "sha256": "49985e7516e2d774ad0b976115dd95dc4661ae13c1944dc1ee9f75499a62a852"
     },
     {
       "path": "compare.mjs",
-      "bytes": 2977,
-      "sha256": "41058df42f9e378ce739b6356b1eb56457e9107a313d4f5c5fba932e9011a9bf"
+      "bytes": 8287,
+      "sha256": "8cebfb3088317c0c1f87eb5d7c1b16f59a362775704a00bea57489caf006cb4a"
     },
     {
       "path": "contracts/canonical.mjs",
@@ -46,23 +46,38 @@
     },
     {
       "path": "controls.mjs",
-      "bytes": 44095,
-      "sha256": "c75b5aee01f832fc3e71dee31a99b9d129c518fb9b44eab15dc1723dfb4aeb87"
+      "bytes": 114512,
+      "sha256": "6329209bb5af024e6d65c1009c272bc962621798b6d5702a752e15b1fac233e2"
     },
     {
       "path": "cursor.mjs",
-      "bytes": 9676,
-      "sha256": "85c43baedd50b1edb9e0f641e051efe08a7a541bf51b991d33cca02a64912d4a"
+      "bytes": 14848,
+      "sha256": "0137fe23f54e247b33f2428b7b6be342333589e7a6064b7b4447970677547b4d"
+    },
+    {
+      "path": "engine/bootstrap.mjs",
+      "bytes": 5553,
+      "sha256": "832e3773c4fe9284eca064d09bcf87b13c30033a1d61f95d9e4f229690fc14b0"
+    },
+    {
+      "path": "engine/uncertainty.mjs",
+      "bytes": 9325,
+      "sha256": "fa410f78670e358504bc9e585b6151e897a5205280a3d52d312630baac7df450"
     },
     {
       "path": "fiction/avenues.mjs",
-      "bytes": 10056,
-      "sha256": "88632c2fc8581ca2888832b112e4dbdbe48ebf82c84a81a3cd394a39cd7f225c"
+      "bytes": 31916,
+      "sha256": "cf875cfbe454e8fb70e2d461eb29f672dcf6ad12689228b37a4f73dbe4874fb0"
     },
     {
       "path": "fiction/create.mjs",
       "bytes": 42258,
       "sha256": "52e2b82b991e18ec296d104751ee63bc5e7d890458f0de605713e91060d546e5"
+    },
+    {
+      "path": "fiction/drills.mjs",
+      "bytes": 77715,
+      "sha256": "322e7e2d2e8b613cd7318860746d4025962366e8e97ce606b0f5d32f359ffb20"
     },
     {
       "path": "fiction/scenes.mjs",
@@ -71,18 +86,18 @@
     },
     {
       "path": "footprint.mjs",
-      "bytes": 5612,
-      "sha256": "9cbe8fc89a78aa9fcedafae064f184003f22b8886d7d4096532a0e673852d19e"
+      "bytes": 22565,
+      "sha256": "a0fdc209c9bb53fa58b0e48a071ce467b7a969f2533b063ad458434e001a983e"
     },
     {
       "path": "index.html",
-      "bytes": 8110,
-      "sha256": "c4a7a6ad1859d9ba22ca8d57c5039dc33840c7c50f4e4b6553bafdb4bc9ef624"
+      "bytes": 12121,
+      "sha256": "ed23e6eeed6df2fc8657e20b39a20607ca8d8b9037495d61749c2a948ecc8eff"
     },
     {
       "path": "main.mjs",
-      "bytes": 10217,
-      "sha256": "2a3edce73e7296306a000f1bfd5eb41fea9af22523556d79f5f98a837bc018c6"
+      "bytes": 16761,
+      "sha256": "abfd558364ee23c021b0e1e82e7bc3ecaef473434f03045ed42c05dae4b71dda"
     },
     {
       "path": "mark.svg",
@@ -95,14 +110,19 @@
       "sha256": "56025d5885d619cfa0a702304f66c2f2f90694fa7d7a04843a820fe0462c20b3"
     },
     {
+      "path": "scene.mjs",
+      "bytes": 56201,
+      "sha256": "6a4c87bb1333d72453dd6b1006e4b3fd8d77e77b9cf22d19b508aeb3c06f507e"
+    },
+    {
       "path": "screen.css",
-      "bytes": 20624,
-      "sha256": "3b1c60cf8e7b0537cb3b4c938e44a46f83810863e360c95a05fc9057b2e19155"
+      "bytes": 38001,
+      "sha256": "470d6bc7808dfa57e65836cc1b97280442aa0562d9c207c6a6035a88e4655c87"
     },
     {
       "path": "state.mjs",
-      "bytes": 18240,
-      "sha256": "df6c1fe6cf715e9e3bb6b0e9e219efbcd4db79f09ae632016ea95cb4bf5ff949"
+      "bytes": 33839,
+      "sha256": "9fc90a5ea6833987d20d291f7b13d0025f06cee825fde35f0ae8a92aa0edef5e"
     }
   ]
 }

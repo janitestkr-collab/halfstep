@@ -18,7 +18,8 @@ import {
   FICTION_LEAGUES,
   REHEARSAL_COMPS,
 } from '../fiction/scenes.mjs';
-import { FICTION_MAPS, getFictionMap } from '../fiction/avenues.mjs';
+import { FICTION_MAPS, getFictionMap, displayMapName } from '../fiction/avenues.mjs';
+import { getDrillPair, getCalibrationDemo } from '../fiction/drills.mjs';
 import {
   CONTRACT_VERSION,
   canonicalStringify,
@@ -30,6 +31,7 @@ import { validateView, validateReplay } from '../contracts/validate.mjs';
 const ENGINE_VERSION = 'halfstep-web-1.0.0';
 
 export const canonicalJson = canonicalStringify;
+export { displayMapName, getDrillPair, getCalibrationDemo };
 
 let cachedCorpus = null;
 
@@ -494,6 +496,21 @@ export function createFictionAdapter(seed = FICTION_SEED) {
 
     getMapGeometry(mapId) {
       return getFictionMap(mapId);
+    },
+
+    getDrillPair(mapId) {
+      return getDrillPair(mapId);
+    },
+
+    getCalibrationDemo(n = 39) {
+      return getCalibrationDemo(n);
+    },
+
+    displayMapName(modeOrId, maybeId) {
+      if (maybeId !== undefined) {
+        return displayMapName(modeOrId, maybeId);
+      }
+      return displayMapName('fiction', modeOrId);
     },
   };
 }

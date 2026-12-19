@@ -17,19 +17,27 @@
   <header class="cmd-bar">
     <div class="cmd-left">
       <div class="brand-lockup">
-        <img src="./mark.svg" alt="" width="20" height="20">
+        <img src="./mark.svg" alt="" width="18" height="18">
         <h1 class="brand-title">Halfstep</h1>
       </div>
 
-      <nav class="layer-switch" aria-label="Analysis layer">
-        <button type="button" class="seg-btn is-active" data-layer-btn="origin" aria-pressed="true">Setup Origins</button>
-        <button type="button" class="seg-btn" data-layer-btn="hold" aria-pressed="false">Long-Gun Holds</button>
-        <button type="button" class="seg-btn" data-layer-btn="estimate" aria-pressed="false">Impact QA</button>
-      </nav>
+      <span class="cmd-divider cmd-desktop-only" aria-hidden="true"></span>
 
-      <button type="button" id="btn-filters" class="cmd-btn" aria-expanded="false" aria-controls="filters-panel">Filters</button>
-      <button type="button" id="btn-undo" class="cmd-btn" disabled>Undo</button>
-      <button type="button" id="btn-reset" class="cmd-btn cmd-desktop-only">Reset</button>
+      <select id="cmd-map" class="cmd-select" aria-label="Select map">
+        <option value="quarry">Quarry</option>
+      </select>
+      <select id="cmd-team" class="cmd-select cmd-desktop-only" aria-label="Select squad">
+        <option value="northline">Northline</option>
+      </select>
+      <button type="button" id="cmd-side" class="cmd-btn cmd-text-btn cmd-desktop-only" aria-label="Toggle defense or attack side">Defense</button>
+
+      <button type="button" id="btn-filters" class="cmd-btn cmd-text-btn" aria-expanded="false" aria-controls="filters-panel">Filters</button>
+      <button type="button" id="btn-self-scout" class="cmd-btn cmd-text-btn cmd-desktop-only" aria-pressed="false">Self-Scout</button>
+      <button type="button" id="btn-undo" class="cmd-btn cmd-text-btn cmd-desktop-only" disabled>Undo</button>
+      <button type="button" id="btn-reset" class="cmd-btn cmd-text-btn cmd-desktop-only">Reset</button>
+      <button type="button" id="btn-fit" class="cmd-btn cmd-text-btn cmd-desktop-only" aria-label="Reset map zoom to fit">Fit</button>
+      <button type="button" id="btn-inspect" class="cmd-btn cmd-text-btn" aria-expanded="false" aria-controls="inspect-drawer">Inspect</button>
+      <button type="button" id="btn-print" class="cmd-btn cmd-text-btn cmd-desktop-only">Print</button>
     </div>
 
     <div class="cmd-center">
@@ -38,11 +46,54 @@
 
     <div class="cmd-right">
       <span id="provenance-pill" class="provenance-pill">Synthetic example</span>
-      <button type="button" id="btn-fit" class="cmd-btn cmd-desktop-only" aria-label="Reset map zoom to fit">Fit</button>
-      <button type="button" id="btn-inspect" class="cmd-btn" aria-expanded="false" aria-controls="inspect-drawer">Inspect</button>
-      <button type="button" id="btn-print" class="cmd-btn cmd-desktop-only">Print</button>
     </div>
   </header>
+
+  <nav class="lens-bar" aria-label="Tactical lenses">
+    <div class="lens-cell is-active" data-lens-cell="atlas">
+      <button type="button" class="lens-primary is-active" data-lens-btn="atlas" data-layer-btn="origin" aria-pressed="true" aria-label="1. Utility Atlas">
+        <span class="lens-title-full">1. Utility Atlas</span>
+        <span class="lens-title-short" aria-hidden="true">Atlas</span>
+      </button>
+      <div class="lens-subs" role="group" aria-label="Utility Atlas shortcuts">
+        <button type="button" class="lens-sub is-active" data-sub-btn="heatmap" aria-pressed="true">Heatmap</button>
+        <button type="button" class="lens-sub" data-sub-btn="impact-qa" data-layer-btn="estimate" aria-pressed="false">Impact QA</button>
+      </div>
+    </div>
+
+    <div class="lens-cell" data-lens-cell="weapon">
+      <button type="button" class="lens-primary" data-lens-btn="weapon" data-layer-btn="hold" aria-pressed="false" aria-label="2. Operator and Odin">
+        <span class="lens-title-full">2. Operator &amp; Odin</span>
+        <span class="lens-title-short" aria-hidden="true">Op/Odin</span>
+      </button>
+      <div class="lens-subs" role="group" aria-label="Operator and Odin shortcuts">
+        <button type="button" class="lens-sub" data-sub-btn="threshold" aria-pressed="false">$4,700+</button>
+        <button type="button" class="lens-sub" data-sub-btn="carriers" aria-pressed="false">Carriers</button>
+      </div>
+    </div>
+
+    <div class="lens-cell" data-lens-cell="replay">
+      <button type="button" class="lens-primary" data-lens-btn="replay" aria-pressed="false" aria-label="3. Round Replay and Compare">
+        <span class="lens-title-full">3. Round Replay + Compare</span>
+        <span class="lens-title-short" aria-hidden="true">Replay</span>
+      </button>
+      <div class="lens-subs" role="group" aria-label="Replay and Compare shortcuts">
+        <button type="button" class="lens-sub" data-sub-btn="drill-5v5" aria-pressed="false">5v5</button>
+        <button type="button" class="lens-sub" data-sub-btn="hold-space" data-compare-trigger="true" aria-pressed="false">Hold Space</button>
+      </div>
+    </div>
+
+    <div class="lens-cell" data-lens-cell="prep">
+      <button type="button" class="lens-primary" data-lens-btn="prep" aria-pressed="false" aria-label="4. Anti-Strat and Veto">
+        <span class="lens-title-full">4. Anti-Strat &amp; Veto</span>
+        <span class="lens-title-short" aria-hidden="true">Prep</span>
+      </button>
+      <div class="lens-subs" role="group" aria-label="Anti-Strat and Veto shortcuts">
+        <button type="button" class="lens-sub" data-sub-btn="rehearse" aria-pressed="false">Rehearse</button>
+        <button type="button" class="lens-sub" data-sub-btn="veto" aria-pressed="false">Bo3 / Bo5</button>
+      </div>
+    </div>
+  </nav>
 
   <div id="notice-banner" class="notice-bar" role="status" hidden></div>
 
@@ -50,13 +101,25 @@
     <canvas id="cad-canvas" class="cad-canvas" role="img" aria-label="Tactical CAD map showing Quarry floor plan, setups, and round playback"></canvas>
 
     <aside id="inspector-card" class="inspector-card" aria-label="Active selection summary">
+      <p class="callout-kicker">West Cut</p>
       <div class="stat-headline">
         <strong class="stat-figure">14/20</strong>
-        <span class="stat-unit">rounds</span>
+        <span class="stat-pct">70%</span>
       </div>
       <h2 class="card-action">Clear West before entry</h2>
-      <p class="card-caption">Setup origins (4 matches)</p>
-      <button type="button" class="btn-primary">Watch round</button>
+      <div class="callout-actions">
+        <button type="button" id="btn-watch-round" class="btn-primary" data-focus-id="card-watch-round">Watch round</button>
+        <button type="button" class="btn-quiet" data-focus-id="card-evidence">Evidence</button>
+      </div>
+    </aside>
+
+    <aside id="event-feed" class="event-feed" aria-label="Round events">
+      <div class="event-feed-header">
+        <h2 id="event-feed-title" class="event-feed-title">Round events</h2>
+        <span id="event-feed-source" class="event-feed-source">5v5 drill A</span>
+      </div>
+      <ol id="event-feed-list" class="event-feed-list" aria-label="Chronological round events"></ol>
+      <div id="event-feed-summary" class="event-feed-summary" hidden></div>
     </aside>
 
     <section id="filters-panel" class="popover-panel" aria-label="Cohort filters" hidden>
@@ -149,7 +212,7 @@
       <button type="button" id="btn-play" class="rail-btn" aria-pressed="false">Play</button>
       <button type="button" id="btn-prev-event" class="rail-btn" aria-label="Previous event">Prev</button>
       <button type="button" id="btn-next-event" class="rail-btn" aria-label="Next event">Next</button>
-      <div class="speed-group" role="group" aria-label="Playback speed">
+      <div class="speed-group rail-desktop-only" role="group" aria-label="Playback speed">
         <button type="button" class="speed-btn" data-speed-btn="0.25" aria-pressed="false">0.25x</button>
         <button type="button" class="speed-btn is-active" data-speed-btn="1" aria-pressed="true">1x</button>
         <button type="button" class="speed-btn" data-speed-btn="2" aria-pressed="false">2x</button>
@@ -159,14 +222,18 @@
 
     <div class="rail-scrubber-wrap">
       <div class="rail-meta">
-        <span id="round-readout" class="rail-round">Round 1 (11.04)</span>
+        <span id="round-readout" class="rail-round">5v5 drill A</span>
         <span class="rail-barrier-label">0:00 Barrier</span>
-        <span id="time-readout" class="rail-time">0:00</span>
+        <span id="time-readout" class="rail-time">+12.2 s</span>
       </div>
       <div class="scrubber-track">
         <div id="scrubber-visual" class="scrubber-visual" aria-hidden="true"></div>
-        <input type="range" id="time-scrubber" class="scrubber-input" min="-15000" max="48000" step="100" value="-3500" aria-label="Round elapsed time in milliseconds">
+        <input type="range" id="time-scrubber" class="scrubber-input" min="-15000" max="50000" step="1" value="12200" aria-label="Round elapsed time in milliseconds">
       </div>
+    </div>
+
+    <div class="rail-source">
+      <button type="button" id="btn-source-toggle" class="rail-source-btn" aria-pressed="false">5v5 drill A / Evidence</button>
     </div>
   </footer>
 
