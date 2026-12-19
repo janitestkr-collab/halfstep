@@ -1,25 +1,26 @@
 #!/usr/bin/env node
 /**
  * Tier 3 Live Chrome QA: Micro accessibility, precision, typography, tap targets,
- * keyboard-only flow, focus restoration, reduced-motion, and 360/390/1440 viewports (§12.2).
+ * keyboard-only flow, focus restoration, reduced-motion, DPR 1/2, 200% zoom wrap,
+ * and 360/390/1440 viewports (§10).
  */
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { withChromePage } from './macro.mjs';
+import { assertNoPageErrors, withChromePage } from './macro.mjs';
 
 export async function runMicroQa() {
   const t0 = Date.now();
   const shotPaths = [];
 
-  // Pass A: 360x800, 390x844, 1440x900 precision checks
+  // Pass A: 1440x900 (DPR 1 & 2), 390x844, 360x800, and 200% zoom (720x450) precision checks
   await withChromePage(async (page) => {
     await page.goto();
 
-    for (const [w, h] of [[1440, 900], [390, 844], [360, 800]]) {
-      await page.setViewport(w, h);
+    for (const [w, h, dpr] of [[1440, 900, 1], [1440, 900, 2], [390, 844, 1], [360, 800, 1]]) {
+      await page.setViewport(w, h, dpr);
       await page.sleep(160);
 
       const audit = await page.eval(() => {
@@ -68,8 +69,8 @@ export async function runMicroQa() {
         };
       });
 
-      assert.equal(audit.overflowX, false, `Horizontal overflow detected at ${w}x${h}`);
-      assert.deepEqual(audit.smallText, [], `Text < 12px at ${w}x${h}: ${JSON.stringify(audit.smallText)}`);
+      assert.equal(audit.overflowX, false, `Horizontal overflow detected at ${w}x${h} dpr=${dpr}`);
+      assert.deepEqual(audit.smallText, [], `Text < 12px at ${w}x${h} dpr=${dpr}: ${JSON.stringify(audit.smallText)}`);
       assert.deepEqual(audit.smallTaps, [], `Mobile tap targets < 44px at ${w}x${h}: ${JSON.stringify(audit.smallTaps)}`);
       assert.deepEqual(audit.clippedBtns, [], `Buttons clipped off-screen at ${w}x${h}: ${JSON.stringify(audit.clippedBtns)}`);
 
@@ -78,14 +79,29 @@ export async function runMicroQa() {
       }
     }
 
-    // Mobile 360x800 navigation parity (P1-11) & dynamic card Escape focus restoration (P2-4)
-    await page.setViewport(360, 800);
+    // 200% zoom equivalent (720x450 CSS viewport at DPR 2): allow vertical scroll, zero horizontal overflow
+    await page.setViewport(720, 450, 2);
+    await page.sleep(160);
+    const zoomAudit = await page.eval(() => ({
+      overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      barVisible: document.querySelector('.cmd-bar').getBoundingClientRect().height > 0,
+      lensVisible: document.querySelector('.lens-bar').getBoundingClientRect().height > 0,
+      railVisible: document.querySelector('.time-rail').getBoundingClientRect().height > 0,
+    }));
+    assert.equal(zoomAudit.overflowX, false, '200% zoom (720x450) must have zero horizontal overflow');
+    assert.equal(zoomAudit.barVisible, true);
+    assert.equal(zoomAudit.lensVisible, true);
+    assert.equal(zoomAudit.railVisible, true);
+    shotPaths.push(await page.screenshot('zoom_200_720x450.png'));
+
+    // Mobile 360x800 navigation parity & dynamic card Escape focus restoration
+    await page.setViewport(360, 800, 1);
     await page.sleep(160);
     await page.eval(() => document.getElementById('btn-watch-round')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('8/10'));
     await page.sleep(120);
 
-    // Focus Evidence and Economy button inside dynamically re-rendered card, open drawer, press Escape -> focus restores!
+    // Focus Evidence and Economy button inside dynamically re-rendered card, open drawer, press Escape -> focus restores
     await page.eval(() => {
       const btn = document.querySelector('[data-focus-id="card-evidence-economy"]');
       btn.focus();
@@ -97,24 +113,27 @@ export async function runMicroQa() {
     const restoredFocusId = await page.eval(() => document.activeElement?.dataset?.focusId ?? document.activeElement?.tagName);
     assert.equal(restoredFocusId, 'card-evidence-economy', 'Escape must restore focus to re-rendered Evidence and Economy button at 360px');
 
-    // Return from Holds -> Setup Origins -> Impact QA -> Reset without reload at 360px
-    await page.eval(() => document.querySelector('[data-mobile-layer-btn="origin"]')?.click());
+    // Return from Holds -> Atlas -> Prep -> Filters Reset without reload at 360px
+    await page.eval(() => document.querySelector('[data-lens-btn="atlas"]')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
-    await page.eval(() => document.querySelector('[data-mobile-layer-btn="estimate"]')?.click());
-    await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('10.0 m'));
-    await page.eval(() => document.querySelector('[data-mobile-reset-btn]')?.click());
+    await page.eval(() => document.querySelector('[data-lens-btn="prep"]')?.click());
+    await page.waitFor(() => Boolean(document.getElementById('panel-slider-lead')));
+    await page.eval(() => document.getElementById('btn-filters')?.click());
+    await page.waitFor(() => !document.getElementById('filters-panel').hidden);
+    await page.eval(() => document.getElementById('btn-filters-reset')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
+    await page.eval(() => document.getElementById('btn-filters-close')?.click());
 
-    // Also verify 390x844 Watch round -> return to Setup Origins without reload
-    await page.setViewport(390, 844);
+    // Verify 390x844 Watch round -> return to Atlas without reload
+    await page.setViewport(390, 844, 1);
     await page.sleep(120);
     await page.eval(() => document.getElementById('btn-watch-round')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('8/10'));
-    await page.eval(() => document.querySelector('[data-mobile-layer-btn="origin"]')?.click());
+    await page.eval(() => document.querySelector('[data-lens-btn="atlas"]')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
 
     // Keyboard-only timeline step (+1s / -1s) and Escape focus restoration on Inspect drawer
-    await page.setViewport(1440, 900);
+    await page.setViewport(1440, 900, 1);
     await page.eval(() => document.getElementById('workbench').focus());
     const tBefore = await page.eval(() => window.__HALFSTEP_QA__.getState().currentMs);
     await page.keyEvent('keyDown', 'ArrowRight', 'ArrowRight', 39);
@@ -127,7 +146,6 @@ export async function runMicroQa() {
     const tAfterLeft = await page.eval(() => window.__HALFSTEP_QA__.getState().currentMs);
     assert.equal(tAfterLeft, tBefore, 'ArrowLeft must step -1000 ms');
 
-    // Open Inspect via button, then press Escape and verify focus restores to #btn-inspect
     await page.eval(() => {
       const btn = document.getElementById('btn-inspect');
       btn.focus();
@@ -139,10 +157,7 @@ export async function runMicroQa() {
     const activeId = await page.eval(() => document.activeElement?.id);
     assert.equal(activeId, 'btn-inspect', 'Escape must restore focus to triggering Inspect button');
 
-    assert.deepEqual(page.errors.console, []);
-    assert.deepEqual(page.errors.page, []);
-    assert.deepEqual(page.errors.http, []);
-    assert.deepEqual(page.errors.external, []);
+    assertNoPageErrors(page);
   }, { width: 1440, height: 900 });
 
   // Pass B: prefers-reduced-motion: reduce (Play steps discretely without continuous autoplay)
@@ -158,17 +173,14 @@ export async function runMicroQa() {
     assert.equal(afterPlay.pressed, 'false', 'Reduced motion must not enter continuous autoplay');
     assert.ok(afterPlay.ms > t0Ms, 'Reduced motion Play must step discretely to next beat');
 
-    assert.deepEqual(page.errors.console, []);
-    assert.deepEqual(page.errors.page, []);
-    assert.deepEqual(page.errors.http, []);
-    assert.deepEqual(page.errors.external, []);
+    assertNoPageErrors(page);
 
     console.log(JSON.stringify({
       tier: 'micro',
       status: 'PASS',
       buildSha256: page.manifest.buildSha256,
       durationMs: Date.now() - t0,
-      viewportsChecked: ['1440x900', '390x844', '360x800'],
+      viewportsChecked: ['1440x900@1x', '1440x900@2x', '390x844', '360x800', '720x450@200%'],
       reducedMotionVerified: true,
       screenshots: shotPaths,
     }, null, 2));

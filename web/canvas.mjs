@@ -2368,7 +2368,7 @@ export function createCadCanvas(canvasEl, camera) {
             radius: 16,
           });
 
-          const actorLabel = isFocal && !compareActive && actor.weapons.length > 0
+          const actorLabel = isFocal && !compareActive && vp.width >= 480 && actor.weapons.length > 0
             ? `${tag} · ${formatPlayerDisplayName(actor.id, actorsById, state.mode)} · ${formatWeaponDisplayName(actor.weapons[0])}`
             : tag;
           labelQueue.push({

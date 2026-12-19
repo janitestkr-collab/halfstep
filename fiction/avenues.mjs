@@ -211,7 +211,7 @@ export const QUARRY_MAP = Object.freeze({
   }),
   labels: Object.freeze([
     { text: 'Quarry', x: 3200, y: 8650, role: 'title' },
-    { text: 'West Cut', x: 640, y: 4700, role: 'zone' },
+    { text: 'West Cut', x: 420, y: 4700, role: 'zone' },
     { text: 'North Fork', x: 5300, y: 8800, role: 'zone' },
     { text: 'Central Islands', x: 5350, y: 4850, role: 'zone' },
     { text: 'A Link', x: 7300, y: 6950, role: 'zone' },

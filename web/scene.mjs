@@ -397,11 +397,21 @@ export function buildEventIndex(round, cues = [], options = {}) {
   }
 
   // 4) Drill cues (scripted effect ends, defuse milestones, etc.)
+  // Attach labels to existing same-ms cast/beat instead of duplicating rows (§7)
   const cueList = Array.isArray(cues) ? cues : [];
   for (let i = 0; i < cueList.length; i += 1) {
     const cue = cueList[i];
     if (!cue || !Number.isFinite(cue.ms)) continue;
     const ms = Math.trunc(cue.ms);
+    const existingSameMs = rawEntries.find(
+      (e) => e.ms === ms && e.kind !== 'barrier' && e.kind !== 'end'
+    );
+    if (existingSameMs) {
+      if (cue.label && !existingSameMs.label) {
+        existingSameMs.label = cue.label;
+      }
+      continue;
+    }
     const ordinal = Number.isFinite(cue.ordinal) ? Math.trunc(cue.ordinal) : i;
     const kind = normalizeBeatKind(cue.kind ?? cue.type ?? 'cue');
     const eventId = cue.event ?? cue.id ?? null;
@@ -680,8 +690,12 @@ export function resolveScene(state, adapter) {
       const variant = state.drillVariant === 'b' ? 'b' : 'a';
       const primaryDrill = variant === 'b' ? pair.b : pair.a;
       const pairedDrill = variant === 'b' ? pair.a : pair.b;
-      const primaryCues = Array.isArray(primaryDrill.cues) ? primaryDrill.cues : [];
-      const pairedCues = Array.isArray(pairedDrill.cues) ? pairedDrill.cues : [];
+      const primaryCues = Array.isArray(primaryDrill.cues)
+        ? primaryDrill.cues
+        : (Array.isArray(primaryDrill.cues?.beats) ? primaryDrill.cues.beats : []);
+      const pairedCues = Array.isArray(pairedDrill.cues)
+        ? pairedDrill.cues
+        : (Array.isArray(pairedDrill.cues?.beats) ? pairedDrill.cues.beats : []);
 
       return {
         status: 'ready',
@@ -816,8 +830,9 @@ export function resolveCue(scene, mark = null, ref = null, options = {}) {
 
   // 2b) Drill default cue when in drill mode with no explicit beat/evidence override
   if (scene.source === 'drill') {
-    if (Number.isFinite(scene.primary?.defaultCueMs)) {
-      return { ms: clampMs(scene.primary.defaultCueMs), reason: 'drill_cue', beatKey: null, event: null };
+    const drillDefaultMs = scene.primary?.cues?.defaultCueMs ?? scene.primary?.defaultCueMs;
+    if (Number.isFinite(drillDefaultMs)) {
+      return { ms: clampMs(drillDefaultMs), reason: 'drill_cue', beatKey: null, event: null };
     }
     const defaultCueEv = index.events.find((e) => e.defaultCue);
     if (defaultCueEv) {
@@ -1045,17 +1060,34 @@ function findLastValidSample(arr, idx) {
 }
 
 function resolveAimAt(aimKeys, playerId, tMs) {
-  if (!Array.isArray(aimKeys) || aimKeys.length === 0) return null;
+  if (!aimKeys) return null;
   let prev = null;
   let next = null;
-  for (const k of aimKeys) {
-    if (k.player !== playerId || !Number.isFinite(k.ms) || !Number.isFinite(k.rad)) continue;
-    if (k.ms <= tMs) {
-      prev = k;
-    } else {
-      next = k;
-      break;
+  if (Array.isArray(aimKeys)) {
+    if (aimKeys.length === 0) return null;
+    for (const k of aimKeys) {
+      const rad = Number.isFinite(k?.rad) ? k.rad : k?.aimRad;
+      if (k?.player !== playerId || !Number.isFinite(k.ms) || !Number.isFinite(rad)) continue;
+      if (k.ms <= tMs) {
+        prev = { ms: k.ms, rad };
+      } else {
+        next = { ms: k.ms, rad };
+        break;
+      }
     }
+  } else if (Array.isArray(aimKeys[playerId])) {
+    for (const k of aimKeys[playerId]) {
+      const rad = Number.isFinite(k?.aimRad) ? k.aimRad : k?.rad;
+      if (!Number.isFinite(k?.ms) || !Number.isFinite(rad)) continue;
+      if (k.ms <= tMs) {
+        prev = { ms: k.ms, rad };
+      } else {
+        next = { ms: k.ms, rad };
+        break;
+      }
+    }
+  } else {
+    return null;
   }
   if (!prev) return null;
   if (!next || prev.ms === tMs || next.ms - prev.ms > MAX_INTERP_GAP_MS) {

@@ -2,7 +2,7 @@
 
 **One map, one clock, one persistent selection for VALORANT and Game Changers coaching preparation.**
 
-Halfstep is a zero-runtime-dependency tactical CAD workbench (Node 24 ESM + native browser ESM + Canvas 2D) built for scrim preparation. Coaches select a recurring utility setup or weapon hold, inspect the exact denominator and contributing rounds, press **Space** (**Hold to compare**) to overlay a comparable counterexample at the same phase timestamp, and print a one-page practice brief.
+Halfstep is a zero-runtime-dependency tactical CAD workbench (Node 24 ESM + native browser ESM + Canvas 2D) built for scrim preparation. Organized around four direct lenses (**1. Utility Atlas**, **2. Operator & Odin**, **3. Round Replay + Compare**, **4. Anti-Strat & Veto**), coaches inspect recurring setup frequencies and weapon holds, compare paired rounds side by side at identical map scale and elapsed clock (**Hold Space**), rehearse counter-utility lead timings without mutating historical outcomes, and print a one-page practice brief.
 
 > Match data provided by GRID. Not endorsed by Riot Games.
 
@@ -14,8 +14,8 @@ Halfstep enforces a hard boundary between public synthetic assets and authorized
 
 | Aspect | Public Synthetic Demo (`dist/`) | Authorized Local Mode (`local/serve.mjs`) |
 | --- | --- | --- |
-| **Data source** | Deterministic Seed `2627` hand-authored scenario generator (`fiction/`) | Judge or participant's own local `STL_DATA_DIR` checkout (outside Git) |
-| **Map base layer** | Original architectural floor plans (`Quarry`, `Foundry`, `Canal`) | Monochrome empirical 2 m movement footprint only (never invents walls) |
+| **Data source** | Deterministic Seed `2627` 40-round evidence fixture (`fiction/create.mjs`) plus isolated scripted 5v5 drill pairs (`fiction/drills.mjs`), never mixed in denominators or digests | Judge or participant's own local `STL_DATA_DIR` checkout (outside Git); scripted drills and calibrated demo are omitted |
+| **Map base layer** | Original architectural CAD floor plans (`Quarry`, `Foundry`, `Harbor` — internal key `canal`, 10 m scale bar vs 8 m analysis cells) | Monochrome empirical 2 m movement footprint (`>= 3` distinct rounds, `Unobserved` outside; never invents walls, sites, barriers, or sight cones) |
 | **Network calls** | Zero external requests, zero `localhost` / loopback references | Same-origin loopback (`127.0.0.1`) only; `Host`, `Origin`, per-process nonce, strict CSP, `Cache-Control: no-store` |
 | **Provenance badge** | `Synthetic example` visible on screen, replay, and print | `Local licensed` with fail-closed license-expiry and terms guards |
 | **Build artifact** | Pure static HTML/CSS/ESM with deterministic SHA-256 manifest | External private zstd-compressed shards (`../halfstep-private-cache`) |
@@ -43,10 +43,15 @@ npm run bench
 Serve `dist/` with any static HTTP server (or run the 3-tier Chrome QA harness `node qa/macro.mjs`, `node qa/meso.mjs`, `node qa/micro.mjs`).
 
 ### First 10 Seconds on the Synthetic Board
-1. **0–3 s (View A — The Decision):** Cold open on fictional **Quarry** shows **14/20 rounds**, `"Clear West before entry"`, and `"Setup origins (4 matches)"` next to the hatched West Cut search lane and directional sensitivity fan.
-2. **3–6 s (Watch Round -> View B):** Click **Watch round** to jump into synced replay at `+12.4 s` with the long-rifle defender trajectory, explicit hollow telemetry `gap` markers, and time-bin breakdown (`8/10 · 1/10 · 2/8` across `0-20s`, `20-40s`, `40s+`).
-3. **6–10 s (Hold to Compare):** Hold **Space** (or click the **Compare** latch) to overlay the paired exception round on the same locked map camera and elapsed clock without cutting the timeline.
-4. **Inspect Drawer & Print Brief:** Open **Inspect** for the complete supporting/exception round lists, economy `$4,700` threshold table and hypothetical budget slider, self-scout/rehearsal composition switcher, Bo3/Bo5 veto prep table, and one-page printable brief.
+1. **0–3 s (1. Utility Atlas — First Decision):** Cold open on fictional **Quarry** (`5v5 drill A` paused at `+12.2 s`) displays the hatched 8 m West Cut origin cell (`14/20 · 70%`, `"Clear West before entry"`), 10 live actors (`D1–D5` solid cut triangles, `A1–A5` hollow diamonds), a clipped sight wedge, and the 3-row chronological event feed (`+10.8 Jun · Screen`, `+11.9 Kyle · Flash cast`, `+12.1 West screen clears`). Switch to **Impact QA** for analytical `Geometry QA` (`10.0 m · 0.500 s`) or the illustrative synthetic residuals `Calibrated demo` (`n=39 -> r95 1.90 m`, `n=18 -> Withheld`); production landing remains withheld in all modes.
+2. **3–6 s (Watch Round -> 2. Operator & Odin):** Click **Watch round** to jump from the scripted 5v5 drill into verified synthetic **Evidence R1** at `+12.4 s` (`Soren hit Voss · 11.0 m · Op`, separate from stationary `0.22 m` hold), explicit hollow telemetry `gap` markers (zero gap chords), clickable time-bin holds (`8/10 · 1/10 · 2/8`), `$4,700+` affordability step curve (hidden for Odin), and **Carriers** shifts.
+3. **6–8 s (3. Round Replay + Compare — Hold Space):** Hold **Space** (`>= 220 ms`, or short tap to latch) to split the canvas into equal-scale synchronized left/right panes (`5v5 drill A` vs `B`, or `Evidence R1` vs `R9` / `R1` vs `R15`) on a single shared clock, with a faint dashed ghost on the paired pane and `"Other round ended at +37.9 s"` when the paired round finishes early.
+4. **8–10 s (4. Anti-Strat & Veto & Print Brief):** Use **Rehearse** to drag the counter-utility lead slider (`0–6 s`, `0.5 s` steps, **Align**) against the contact clock, switch **Self-Scout** or **Bo3 / Bo5** map prep (`Quarry`, `Foundry`, `Harbor`; Bo5 shows `3/5 available · 2 open`), and print a one-page practice brief (`Synthetic example` watermarked; never prints scripted drills as evidence).
+
+### Mode Limits & Provenance Guarantees
+- **5v5 scripted drills vs verified evidence:** Drills are isolated synthetic coaching pairs (`5v5 drill A` / `B`) available only on default compatible synthetic maps (`Quarry`, `Foundry`, `Harbor`; `#map=harbor` normalizes to canonical `canal`). Clicking evidence, narrowing filters, switching squads/sides, enabling observed-only mode, or running authorized local mode immediately uses verified evidence only.
+- **10 m scale vs 8 m analysis cells:** Every CAD view renders a `10 m` reference scale bar (with `5 m` tick) derived from the invertible camera transform, distinct from the `8 m` floor-masked origin heatmap grid cells.
+- **Local-mode honesty:** Authorized local sessions render empirical `2 m` visited bins only (no fabricated walls, sight cones, or synthetic calibration circles), withhold unpromoted projectile landing estimates, and purge all client state atomically on `EXPIRED`.
 
 ---
 

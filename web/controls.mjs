@@ -193,6 +193,9 @@ function buildFeedEntries(scene) {
 
   for (const ev of index.events) {
     if (ev.kind === 'barrier' && index.events.length > 3) continue;
+    if (ev.kind === 'end' && index.events.some((other) => other !== ev && other.ms === ev.ms && other.kind !== 'end')) {
+      continue;
+    }
     const matchedCue = cueBeats.find((b) => b.ms === ev.ms);
     entries.push({
       key: ev.key,
@@ -408,6 +411,7 @@ export function createControls({
     lastFeedKey: '',
     feedEntries: [],
     feedRows: [],
+    feedWindowOffset: 0,
     lastActiveFeedIdx: -2,
     lastFeedEnded: null,
     lastTimeText: '',
@@ -557,13 +561,8 @@ export function createControls({
   }
 
   function updateCalibrationState() {
-    if (store.state.mode !== 'fiction' || ui.subView !== 'impact-qa' || ui.impactMode !== 'calibrated') {
-      if (store.state.calibrationDemo != null) {
-        store.setLocalUi({ calibrationDemo: null }, 'calibration');
-      }
-      return;
-    }
-    const demo = adapter.getCalibrationDemo?.(ui.calibrationN) ?? null;
+    const isCalibrated = store.state.mode === 'fiction' && ui.subView === 'impact-qa' && ui.impactMode === 'calibrated';
+    const demo = isCalibrated ? (adapter.getCalibrationDemo?.(ui.calibrationN) ?? null) : null;
     store.setLocalUi({ calibrationDemo: demo }, 'calibration');
   }
 
@@ -651,6 +650,7 @@ export function createControls({
     }
 
     if (lens === 'prep') {
+      store.setLocalUi({}, 'subview');
       syncLensHighlights(store.state);
       renderInspectorCard(store.state, ui.lastScene);
       renderTimeline(store.state, cursor.getState(), ui.lastScene);
@@ -1626,6 +1626,7 @@ export function createControls({
     const feedKey = `${scene.source}|${scene.primaryRound?.key ?? ''}|${scene.drillVariant ?? ''}|${state.mode}`;
     if (feedKey !== ui.lastFeedKey) {
       ui.lastFeedKey = feedKey;
+      ui.feedWindowOffset = 0;
       ui.lastActiveFeedIdx = -2;
       ui.lastFeedEnded = null;
       ui.feedEntries = buildFeedEntries(scene);
@@ -1706,6 +1707,18 @@ export function createControls({
     updateEventFeedHighlight(state, scene, currentMs);
   }
 
+  function applyEventFeedWindow(activeIdx) {
+    const total = ui.feedRows.length;
+    if (total === 0) return;
+    const maxStart = Math.max(0, total - 3);
+    const baseStart = activeIdx >= 0 ? Math.max(0, Math.min(maxStart, activeIdx - 2)) : 0;
+    const winStart = Math.max(0, Math.min(maxStart, baseStart + ui.feedWindowOffset));
+    const winEnd = Math.min(total - 1, winStart + 2);
+    for (let i = 0; i < total; i += 1) {
+      ui.feedRows[i].li.hidden = i < winStart || i > winEnd;
+    }
+  }
+
   function updateEventFeedHighlight(state, scene, currentMs) {
     if (!ui.feedRows.length) return;
     let activeIdx = -1;
@@ -1731,14 +1744,13 @@ export function createControls({
         ui.feedRows[ui.lastActiveFeedIdx].btn.removeAttribute('aria-current');
       }
       ui.lastActiveFeedIdx = activeIdx;
+      ui.feedWindowOffset = 0;
       if (activeIdx >= 0 && ui.feedRows[activeIdx]) {
         const activeRow = ui.feedRows[activeIdx];
         activeRow.btn.classList.add('is-active');
         activeRow.btn.setAttribute('aria-current', 'true');
-        if (typeof activeRow.li.scrollIntoView === 'function') {
-          activeRow.li.scrollIntoView({ block: 'nearest' });
-        }
       }
+      applyEventFeedWindow(activeIdx);
     }
 
     // Show 2-line post-end summary ONLY after drill reaches endMs
@@ -2628,6 +2640,18 @@ export function createControls({
       store.setLocalUi({ observedOnly: dom.fObservedOnly.checked }, 'observed-only');
     });
 
+    // Wheel scrolling across the 3-row event feed window (zero native scrollbar clutter)
+    dom.eventFeed?.addEventListener('wheel', (ev) => {
+      if (ui.feedRows.length <= 3) return;
+      ev.preventDefault();
+      const step = ev.deltaY > 0 ? 1 : -1;
+      const maxStart = Math.max(0, ui.feedRows.length - 3);
+      const baseStart = ui.lastActiveFeedIdx >= 0 ? Math.max(0, Math.min(maxStart, ui.lastActiveFeedIdx - 2)) : 0;
+      const nextStart = Math.max(0, Math.min(maxStart, baseStart + ui.feedWindowOffset + step));
+      ui.feedWindowOffset = nextStart - baseStart;
+      applyEventFeedWindow(ui.lastActiveFeedIdx);
+    }, { passive: false });
+
     // Register atomic purge handler with store
     store.registerPurgeHandler?.(() => {
       purge();
@@ -2723,6 +2747,52 @@ export function createControls({
     renderPrintBrief(dom.printBrief, state, activeScene);
   }
 
+  function getRenderOptions(scene = null) {
+    const state = store.state;
+    const activeScene = scene ?? ui.lastScene;
+    const isImpact = ui.subView === 'impact-qa' || state.query.layer === 'estimate';
+    let impactMode = null;
+    if (isImpact) {
+      if (state.mode === 'local') {
+        impactMode = 'withheld';
+      } else if (ui.impactMode === 'calibrated') {
+        impactMode = 'calibrated-demo';
+      } else {
+        impactMode = ui.impactMode;
+      }
+    }
+
+    let planOverlay = null;
+    if (state.lens === 'prep' && ui.subView === 'rehearse' && state.planTool && activeScene?.source === 'drill') {
+      const flashSpec = activeScene.primary?.cues?.flashSpec;
+      const contactMs = activeScene.primary?.cues?.contactMs;
+      if (flashSpec && Array.isArray(flashSpec.targetCm) && Number.isFinite(contactMs)) {
+        const effectiveLeadMs = Number.isFinite(state.draftLeadMs) ? state.draftLeadMs : state.query.leadMs;
+        const win = planWindow(contactMs, effectiveLeadMs, flashSpec.delayMs, flashSpec.durationMs);
+        let statusLabel = '';
+        if (win.status === 'overlaps') {
+          statusLabel = `Timing overlaps · ${(win.remainingMs / 1000).toFixed(1)} s left`;
+        } else if (win.status === 'early') {
+          statusLabel = `Ended ${(win.earlyByMs / 1000).toFixed(1)} s early`;
+        } else if (win.status === 'late') {
+          statusLabel = `Starts ${(win.lateByMs / 1000).toFixed(1)} s late`;
+        }
+        planOverlay = {
+          targetCm: flashSpec.targetCm,
+          radiusCm: 260,
+          statusLabel,
+          clearValid: win.status === 'overlaps',
+        };
+      }
+    }
+
+    return {
+      impactMode,
+      calibrationDemo: impactMode === 'calibrated-demo' ? (state.calibrationDemo ?? adapter.getCalibrationDemo?.(ui.calibrationN) ?? null) : null,
+      planOverlay,
+    };
+  }
+
   bindEvents();
 
   return {
@@ -2732,5 +2802,6 @@ export function createControls({
     toggleFilters,
     purge,
     getReservedRects,
+    getRenderOptions,
   };
 }

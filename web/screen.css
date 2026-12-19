@@ -9,6 +9,7 @@
   --color-surface-hover: #E5E5EA;
   --color-hairline: #E0E0E0;
   --color-border-strong: #C7C7CC;
+  --color-field-border: #86868B;
   --color-ink: #1D1D1F;
   --color-ink-muted: #515154;
   --color-accent: #0066CC;
@@ -206,9 +207,9 @@ main:focus-visible {
 .cmd-select {
   min-height: 32px;
   padding: 0 var(--space-2);
-  border: 1px solid transparent;
+  border: 1px solid var(--color-field-border);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--color-paper);
   color: var(--color-ink);
   font-size: 14px;
   line-height: 20px;
@@ -429,10 +430,11 @@ main:focus-visible {
 
 /* Expanded lens workspace panel (Impact QA / $4,700+ / Carriers / Rehearse / Bo3-Bo5) */
 .inspector-card.is-panel-mode {
-  width: 268px;
-  max-width: 280px;
+  width: 292px;
+  max-width: 296px;
   max-height: calc(100% - 40px);
   overflow-y: auto;
+  overflow-x: hidden;
   padding: var(--space-3);
   background: var(--color-paper);
   border: 1px solid var(--color-hairline);
@@ -610,9 +612,10 @@ main:focus-visible {
 }
 
 .seg-pill {
-  flex: 1 1 0;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 30px;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-1);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -906,8 +909,6 @@ main:focus-visible {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 96px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1534,17 +1535,21 @@ main:focus-visible {
 
   .cmd-bar {
     height: var(--bar-height);
-    padding: 0 var(--space-2);
+    padding: 0 var(--space-1);
     gap: var(--space-1);
     max-width: 100%;
     min-width: 0;
+  }
+
+  .cmd-left,
+  .cmd-right {
+    gap: var(--space-1);
   }
 
   .cmd-desktop-only,
   .rail-desktop-only,
   .rail-barrier-label,
   .cmd-center,
-  .event-feed,
   .lens-subs,
   .lens-title-full,
   .rail-source {
@@ -1560,8 +1565,8 @@ main:focus-visible {
   }
 
   .cmd-select {
-    min-height: 44px;
-    max-width: 92px;
+    min-height: 36px;
+    max-width: 72px;
     padding: 0 var(--space-1);
     font-size: 12px;
   }
@@ -1569,12 +1574,59 @@ main:focus-visible {
   .cmd-btn {
     min-height: 44px;
     min-width: 44px;
-    padding: 0 var(--space-2);
+    padding: 0 var(--space-1);
     font-size: 12px;
   }
 
   .provenance-pill {
+    padding: var(--space-1) var(--space-1);
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .notice-bar {
+    top: calc(var(--bar-height) + var(--lens-height) + 48px);
+  }
+
+  /* Compact top-stage event readout on mobile */
+  .event-feed {
+    top: 4px;
+    left: var(--space-2);
+    right: var(--space-2);
+    width: auto;
+    max-width: none;
+    max-height: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    pointer-events: none;
+  }
+
+  .event-feed-header {
     display: none;
+  }
+
+  .event-feed-list {
+    width: 100%;
+    flex-direction: row;
+    overflow: hidden;
+  }
+
+  .event-feed-item {
+    display: none;
+    width: 100%;
+  }
+
+  .event-feed-item:has(.is-active) {
+    display: block;
+  }
+
+  .event-row-btn {
+    min-height: 44px;
+    padding: 0 var(--space-2);
+    align-items: center;
+    pointer-events: auto;
   }
 
   /* 44px 4-part mobile lens bar */
@@ -1612,17 +1664,24 @@ main:focus-visible {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-2);
+    gap: var(--space-1);
     padding: 0 var(--space-2);
     background: var(--color-paper);
     border-top: 1px solid var(--color-hairline);
   }
 
-  .inspector-card .callout-kicker,
   .inspector-card .card-action,
   .inspector-card .card-caption,
   .inspector-card .btn-quiet {
     display: none;
+  }
+
+  .inspector-card .callout-kicker {
+    display: block;
+    max-width: 78px;
+    font-size: 12px;
+    line-height: 16px;
+    flex-shrink: 1;
   }
 
   .inspector-card .stat-headline {
@@ -1633,7 +1692,7 @@ main:focus-visible {
 
   .inspector-card .stat-figure,
   .inspector-card .stat-pct {
-    font-size: 14px;
+    font-size: 13px;
     line-height: 18px;
   }
 
@@ -1648,11 +1707,17 @@ main:focus-visible {
     align-items: center;
   }
 
-  /* Bottom sheet when user opens rich lens controls on mobile */
+  /* Full-width bottom sheet when user opens rich lens controls on mobile */
   .inspector-card.is-panel-mode,
   .inspector-card.is-sheet-open {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
     height: auto;
-    max-height: 62%;
+    max-height: 64%;
     overflow-y: auto;
     flex-direction: column;
     align-items: stretch;
@@ -1661,6 +1726,11 @@ main:focus-visible {
     gap: var(--space-2);
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: var(--shadow-panel);
+  }
+
+  .inspector-card.is-panel-mode .callout-kicker,
+  .inspector-card.is-sheet-open .callout-kicker {
+    max-width: none;
   }
 
   .inspector-card.is-panel-mode .callout-kicker,

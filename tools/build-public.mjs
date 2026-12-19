@@ -21,6 +21,7 @@ const PUBLIC_FILES = [
   { src: 'web/print.css', dst: 'print.css' },
   { src: 'web/mark.svg', dst: 'mark.svg' },
   { src: 'web/main.mjs', dst: 'main.mjs' },
+  { src: 'web/scene.mjs', dst: 'scene.mjs' },
   { src: 'web/state.mjs', dst: 'state.mjs' },
   { src: 'web/controls.mjs', dst: 'controls.mjs' },
   { src: 'web/camera.mjs', dst: 'camera.mjs' },
@@ -33,9 +34,12 @@ const PUBLIC_FILES = [
   { src: 'web/adapters/fiction.mjs', dst: 'adapters/fiction.mjs' },
   { src: 'contracts/canonical.mjs', dst: 'contracts/canonical.mjs' },
   { src: 'contracts/validate.mjs', dst: 'contracts/validate.mjs' },
+  { src: 'engine/uncertainty.mjs', dst: 'engine/uncertainty.mjs' },
+  { src: 'engine/bootstrap.mjs', dst: 'engine/bootstrap.mjs' },
   { src: 'fiction/avenues.mjs', dst: 'fiction/avenues.mjs' },
   { src: 'fiction/scenes.mjs', dst: 'fiction/scenes.mjs' },
   { src: 'fiction/create.mjs', dst: 'fiction/create.mjs' },
+  { src: 'fiction/drills.mjs', dst: 'fiction/drills.mjs' },
 ];
 
 const FORBIDDEN_PATTERNS = [
@@ -54,7 +58,7 @@ function sha256Hex(buffer) {
 }
 
 function rewritePublicImports(dstRel, text) {
-  if (dstRel === 'canvas.mjs') {
+  if (dstRel === 'canvas.mjs' || dstRel === 'footprint.mjs') {
     return text.replaceAll("'../fiction/avenues.mjs'", "'./fiction/avenues.mjs'");
   }
   if (dstRel === 'adapters/fiction.mjs') {

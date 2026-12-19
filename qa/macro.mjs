@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * Tier 1 Live Chrome QA: Macro end-to-end flows at 1440x900 and 390x844 (§12.2).
+ * Tier 1 Live Chrome QA: Macro end-to-end flows at 1440x900 and 390x844 (§10).
  * Also exports the zero-dependency Chrome CDP harness for qa/meso.mjs and qa/micro.mjs.
  * - Serves built dist/ on 127.0.0.1 ephemeral port
  * - Launches real headless Chrome with temp profile (guaranteed cleanup in finally)
- * - Verifies cold open, >=75% unobscured canvas, View A -> Watch round -> View B,
- *   Hold Space compare, Inspect tabs, Self-Scout, Rehearsal comp, Veto, Print Brief,
- *   Undo/Reset/Reload, 0 console/page/HTTP errors, 0 external network requests, 0 overflow.
+ * - Verifies cold open, >=75% effective map area subtracting ALL permanent UI,
+ *   4 lenses, Quarry 5v5 drill A/B & evidence replay, Hold Space split compare,
+ *   Rehearse lead drag (no canvas pan), Bo3/Bo5, Inspect tabs, Print Brief,
+ *   Undo/Reset, mobile 390x844 (44/44/92), loopback 1/2->1/1 & expiry/403 purge,
+ *   0 console/page/HTTP/external errors.
  */
 
 import fs from 'node:fs';
@@ -24,7 +26,7 @@ import { createLocalServer } from '../local/serve.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
-const SHOTS_DIR = path.join(os.tmpdir(), 'halfstep-qa-shots');
+const SHOTS_DIR = process.env.HALFSTEP_QA_SHOTS_DIR || path.join(os.tmpdir(), 'halfstep-qa-shots');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -138,7 +140,13 @@ class CdpClient {
   }
 }
 
-export async function withChromePage(fn, { width = 1440, height = 900, reducedMotion = false, customServer = null } = {}) {
+export async function withChromePage(fn, {
+  width = 1440,
+  height = 900,
+  deviceScaleFactor = 1,
+  reducedMotion = false,
+  customServer = null,
+} = {}) {
   const manifest = customServer ? null : buildPublic({ outDir: DIST });
   const srv = customServer ?? await startStaticServer(DIST);
   const chromeBin = findChromeBinary();
@@ -194,7 +202,7 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width,
       height,
-      deviceScaleFactor: 1,
+      deviceScaleFactor,
       mobile: width <= 430,
     });
     if (reducedMotion) {
@@ -241,7 +249,7 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
         } else {
           await helper.waitFor(() => Boolean(window.__HALFSTEP_QA__?.getState?.()?.digest));
         }
-        await helper.sleep(120);
+        await helper.sleep(140);
       },
       async eval(fnOrExpr) {
         const expr = typeof fnOrExpr === 'function' ? `(${fnOrExpr.toString()})()` : fnOrExpr;
@@ -265,17 +273,23 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
         throw new Error(`waitFor timed out: ${predicateFn.toString()}`);
       },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      async setViewport(w, h) {
+      async setViewport(w, h, dpr = 1) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width: w,
           height: h,
-          deviceScaleFactor: 1,
+          deviceScaleFactor: dpr,
           mobile: w <= 430,
         });
         await helper.sleep(160);
       },
       async keyEvent(type, code, key, keyCode) {
-        await cdp.send('Input.dispatchKeyEvent', { type, code, key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
+        await cdp.send('Input.dispatchKeyEvent', {
+          type,
+          code,
+          key,
+          windowsVirtualKeyCode: keyCode,
+          nativeVirtualKeyCode: keyCode,
+        });
       },
       async screenshot(filename) {
         fs.mkdirSync(SHOTS_DIR, { recursive: true });
@@ -300,7 +314,6 @@ export async function withChromePage(fn, { width = 1440, height = 900, reducedMo
       setTimeout(resolve, 1500);
     });
     await srv.close();
-    // Guaranteed cleanup of temp Chrome profile directory
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         fs.rmSync(profileDir, { recursive: true, force: true });
@@ -326,79 +339,209 @@ export async function runMacroQa() {
   await withChromePage(async (page) => {
     await page.goto();
 
-    // 1) Cold open View A assertions at 1440x900
+    // 1) Cold open View A assertions at 1440x900 (5v5 drill A at +12.2 s, 4 lenses, >=75% effective map area)
     const viewA = await page.eval(() => {
-      const cardText = document.getElementById('inspector-card')?.textContent ?? '';
+      const qa = window.__HALFSTEP_QA__.getState();
+      const card = document.getElementById('inspector-card');
+      const feed = document.getElementById('event-feed');
       const bar = document.querySelector('.cmd-bar').getBoundingClientRect();
+      const lensBar = document.querySelector('.lens-bar').getBoundingClientRect();
       const rail = document.querySelector('.time-rail').getBoundingClientRect();
-      const card = document.getElementById('inspector-card').getBoundingClientRect();
+      const stage = document.getElementById('workbench').getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const feedRect = feed.getBoundingClientRect();
       const totalArea = window.innerWidth * window.innerHeight;
-      const chromeArea = (bar.width * bar.height) + (rail.width * rail.height) + (card.width * card.height);
-      const unobscuredPct = ((totalArea - chromeArea) / totalArea) * 100;
-      const provenanceVisible = document.body.innerText.includes('Synthetic example');
-      const filtersDisplay = getComputedStyle(document.getElementById('filters-panel')).display;
-      const drawerDisplay = getComputedStyle(document.getElementById('inspect-drawer')).display;
+      const stageArea = stage.width * stage.height;
+      const overlayArea = (cardRect.width * cardRect.height) + (feedRect.width * feedRect.height);
+      const effectiveMapPct = ((stageArea - overlayArea) / totalArea) * 100;
+      const lensTitles = [...document.querySelectorAll('.lens-title-full')].map((n) => n.textContent.trim());
       return {
-        cardText,
+        qa,
+        cardText: card.textContent ?? '',
+        feedText: feed.textContent ?? '',
+        timeText: document.getElementById('time-readout')?.textContent ?? '',
         barH: Math.round(bar.height),
+        lensH: Math.round(lensBar.height),
         railH: Math.round(rail.height),
-        unobscuredPct: Number(unobscuredPct.toFixed(2)),
+        cardW: Math.round(cardRect.width),
+        cardH: Math.round(cardRect.height),
+        feedW: Math.round(feedRect.width),
+        feedH: Math.round(feedRect.height),
+        effectiveMapPct: Number(effectiveMapPct.toFixed(2)),
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        provenanceVisible,
-        filtersDisplay,
-        drawerDisplay,
+        provenanceVisible: document.body.innerText.includes('Synthetic example'),
+        filtersDisplay: getComputedStyle(document.getElementById('filters-panel')).display,
+        drawerDisplay: getComputedStyle(document.getElementById('inspect-drawer')).display,
+        lensTitles,
       };
     });
 
+    assert.equal(viewA.qa.lens, 'atlas');
+    assert.equal(viewA.qa.source, 'drill');
+    assert.equal(viewA.qa.drillVariant, 'a');
+    assert.equal(viewA.qa.currentMs, 12200, `Cold open drill must cue at +12.2 s, got ${viewA.qa.currentMs}`);
+    assert.equal(viewA.timeText, '+12.2 s');
     assert.match(viewA.cardText, /14\/20/);
+    assert.match(viewA.cardText, /70%/);
     assert.match(viewA.cardText, /Clear West before entry/);
+    assert.match(viewA.feedText, /West screen clears/);
+    assert.deepEqual(viewA.lensTitles, [
+      '1. Utility Atlas',
+      '2. Operator & Odin',
+      '3. Round Replay + Compare',
+      '4. Anti-Strat & Veto',
+    ]);
     assert.equal(viewA.barH, 48);
+    assert.equal(viewA.lensH, 56);
     assert.equal(viewA.railH, 76);
     assert.equal(viewA.filtersDisplay, 'none', 'Filters popover must be hidden on cold open');
     assert.equal(viewA.drawerDisplay, 'none', 'Inspect drawer must be hidden on cold open');
-    assert.ok(viewA.unobscuredPct >= 75, `Unobscured canvas ${viewA.unobscuredPct}% < 75%`);
+    assert.ok(viewA.effectiveMapPct >= 75, `Effective map area ${viewA.effectiveMapPct}% < 75% (card ${viewA.cardW}x${viewA.cardH}, feed ${viewA.feedW}x${viewA.feedH})`);
     assert.equal(viewA.overflowX, false);
     assert.equal(viewA.provenanceVisible, true);
 
-    shots.push(await page.screenshot('view_a_1440.png'));
+    shots.push(await page.screenshot('quarry_drill_12_2s.png'));
 
-    // 2) Click "Watch round" -> View B (+12.4 s, 8/10, 1/10, 2/8)
+    // 2) Quarry 5v5 drill A vs B Split Compare at +12.4 s (Hold Space >= 220 ms)
+    await page.eval(() => {
+      window.__HALFSTEP_QA__.seek(12400);
+      document.getElementById('workbench').focus();
+    });
+    await page.sleep(100);
+    await page.keyEvent('keyDown', 'Space', ' ', 32);
+    await page.sleep(270);
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === true);
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_drill_12_4s_cmp.png'));
+
+    const drillBanner = await page.eval(() => ({
+      hidden: document.getElementById('compare-banner').hidden,
+      text: document.getElementById('compare-banner').textContent,
+    }));
+    assert.equal(drillBanner.hidden, false);
+    assert.match(drillBanner.text, /Compare active/i);
+    await page.keyEvent('keyUp', 'Space', ' ', 32);
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
+
+    // 3) Quarry 5v5 drill A plant (+34.2 s) & end (+50.0 s with 2-line summary)
+    await page.eval(() => window.__HALFSTEP_QA__.seek(34200));
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_drill_34_2s.png'));
+
+    await page.eval(() => window.__HALFSTEP_QA__.seek(50000));
+    await page.waitFor(() => !document.getElementById('event-feed-summary').hidden);
+    await page.sleep(120);
+    const drillSummary = await page.eval(() => document.getElementById('event-feed-summary').textContent);
+    assert.match(drillSummary, /Open lane/);
+    assert.match(drillSummary, /defuse/);
+    shots.push(await page.screenshot('quarry_drill_50_0s.png'));
+
+    // 4) Click "Watch round" -> Evidence R1 Holds (+12.4 s, 8/10, 1/10, 2/8)
     await page.eval(() => document.getElementById('btn-watch-round')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('8/10'));
     await page.sleep(160);
 
     const viewB = await page.eval(() => ({
+      qa: window.__HALFSTEP_QA__.getState(),
       cardText: document.getElementById('inspector-card')?.textContent ?? '',
       timeText: document.getElementById('time-readout')?.textContent ?? '',
     }));
+    assert.equal(viewB.qa.source, 'evidence');
+    assert.equal(viewB.qa.lens, 'weapon');
     assert.match(viewB.cardText, /8\/10/);
     assert.match(viewB.cardText, /1\/10/);
     assert.match(viewB.cardText, /2\/8/);
     assert.equal(viewB.timeText, '+12.4 s');
 
-    // 3) Hold Space -> Compare active (ghost overlay) -> Release Space
+    // 5) Hold Space in Evidence R1 vs R9 at +12.4 s -> capture, then release
     await page.eval(() => document.getElementById('workbench').focus());
     await page.keyEvent('keyDown', 'Space', ' ', 32);
+    await page.sleep(270);
     await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === true);
-    await page.sleep(140);
-    shots.push(await page.screenshot('view_b_compare_1440.png'));
-
-    const bannerWhileHeld = await page.eval(() => ({
-      hidden: document.getElementById('compare-banner').hidden,
-      text: document.getElementById('compare-banner').textContent,
-    }));
-    assert.equal(bannerWhileHeld.hidden, false);
-    assert.match(bannerWhileHeld.text, /Compare active/i);
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_ev_12_4s_cmp.png'));
 
     await page.keyEvent('keyUp', 'Space', ' ', 32);
     await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
 
-    // 4) Open Inspect drawer -> Evidence -> Economy -> Rehearsal (Self-Scout + Dry Entry) -> Veto -> Print Brief
+    // Capture Quarry evidence timestamps (+8.5s gap, +16.6s, +31.7s, +43.0s R9 ended compare)
+    await page.eval(() => window.__HALFSTEP_QA__.seek(8500));
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_ev_8_5s.png'));
+
+    await page.eval(() => window.__HALFSTEP_QA__.seek(16600));
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_ev_16_6s.png'));
+
+    await page.eval(() => window.__HALFSTEP_QA__.seek(31700));
+    await page.sleep(120);
+    shots.push(await page.screenshot('quarry_ev_31_7s.png'));
+
+    await page.eval(() => {
+      window.__HALFSTEP_QA__.seek(43000);
+      document.querySelector('[data-sub-btn="hold-space"]').click();
+    });
+    await page.waitFor(() => !document.getElementById('compare-banner').hidden);
+    await page.sleep(120);
+    const evEndedText = await page.eval(() => document.getElementById('compare-banner').textContent);
+    assert.match(evEndedText, /Other round ended/i);
+    shots.push(await page.screenshot('quarry_ev_43_0s.png'));
+    await page.eval(() => document.querySelector('[data-sub-btn="hold-space"]').click());
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
+
+    // 6) Reset to drill -> Rehearse lead drag (2.0s -> 3.5s early -> 0.5s late -> Align -> 2.0s overlap, no camera pan)
+    await page.eval(() => document.getElementById('btn-reset').click());
+    await page.waitFor(() => window.__HALFSTEP_QA__.getState().source === 'drill');
+    await page.eval(() => document.querySelector('[data-sub-btn="rehearse"]').click());
+    await page.waitFor(() => Boolean(document.getElementById('panel-slider-lead')));
+
+    const camBeforeSlider = await page.eval(() => window.__HALFSTEP_QA__.getCamera());
+    const tBeforeLead = await page.eval(() => window.__HALFSTEP_QA__.getState().currentMs);
+    await page.eval(() => {
+      const inp = document.getElementById('panel-slider-lead');
+      inp.value = '3500';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('1.1 s early'));
+
+    await page.eval(() => {
+      const inp = document.getElementById('panel-slider-lead');
+      inp.value = '500';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('0.7 s late'));
+
+    await page.eval(() => {
+      const alignBtn = [...document.querySelectorAll('#inspector-card button')].find((b) => b.textContent.trim() === 'Align');
+      alignBtn.click();
+    });
+    await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('Timing overlaps'));
+
+    const afterLeadCheck = await page.eval(() => ({
+      cam: window.__HALFSTEP_QA__.getCamera(),
+      ms: window.__HALFSTEP_QA__.getState().currentMs,
+    }));
+    assert.equal(afterLeadCheck.cam.panX, camBeforeSlider.panX, 'Slider drag must not pan map');
+    assert.equal(afterLeadCheck.cam.panY, camBeforeSlider.panY, 'Slider drag must not pan map');
+    assert.equal(afterLeadCheck.ms, tBeforeLead, 'Same-round Rehearse lead change must preserve currentMs');
+
+    // 7) Bo3 / Bo5 map prep + Print Brief
+    await page.eval(() => document.querySelector('[data-sub-btn="veto"]').click());
+    await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('Bo3 / Bo5'));
+    await page.eval(() => {
+      const bo5Btn = [...document.querySelectorAll('#inspector-card button')].find((b) => b.textContent.includes('Bo5'));
+      bo5Btn.click();
+    });
+    await page.waitFor(() => document.getElementById('inspector-card').textContent.includes('3/5 available'));
+    const vetoPanelText = await page.eval(() => document.getElementById('inspector-card').textContent);
+    assert.match(vetoPanelText, /2 open/);
+    assert.match(vetoPanelText, /Harbor/);
+
+    // 8) Open Inspect drawer -> Rehearsal (Dry Entry) -> Veto -> Print Brief
     await page.eval(() => document.getElementById('btn-inspect').click());
     await page.waitFor(() => !document.getElementById('inspect-drawer').hidden);
-    await page.sleep(120);
-
-    // Switch to Rehearsal tab & test Self-Scout + Comp without counter utility
     await page.eval(() => document.querySelector('[data-inspect-tab="rehearsal"]').click());
     await page.waitFor(() => Boolean(document.getElementById('select-rehearsal-comp')));
     await page.eval(() => {
@@ -408,13 +551,12 @@ export async function runMacroQa() {
     });
     await page.waitFor(() => document.getElementById('inspect-body').textContent.includes('No matching utility in this comp'));
 
-    // Switch to Veto tab and check Bo3/Bo5 table + Print brief DOM
     await page.eval(() => document.querySelector('[data-inspect-tab="veto"]').click());
     await page.waitFor(() => document.getElementById('inspect-body').textContent.includes('Bo3 and Bo5'));
     const printBriefText = await page.eval(() => document.getElementById('print-brief').textContent);
     assert.match(printBriefText, /Synthetic example/);
 
-    // Close Inspect, Reset, and test 390x844 mobile layout
+    // 9) Close Inspect, Reset, and test 390x844 mobile layout (44/44/92 + Rehearse sheet)
     await page.eval(() => document.getElementById('btn-inspect-close').click());
     await page.eval(() => document.getElementById('btn-reset').click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('14/20'));
@@ -424,16 +566,22 @@ export async function runMacroQa() {
     const mobile = await page.eval(() => ({
       overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       barH: Math.round(document.querySelector('.cmd-bar').getBoundingClientRect().height),
+      lensH: Math.round(document.querySelector('.lens-bar').getBoundingClientRect().height),
       railH: Math.round(document.querySelector('.time-rail').getBoundingClientRect().height),
       cardText: document.getElementById('inspector-card')?.textContent ?? '',
     }));
     assert.equal(mobile.overflowX, false, 'Mobile 390x844 must have zero horizontal overflow');
     assert.equal(mobile.barH, 44);
+    assert.equal(mobile.lensH, 44);
     assert.equal(mobile.railH, 92);
     assert.match(mobile.cardText, /14\/20/);
     shots.push(await page.screenshot('mobile_390.png'));
 
-    // Assert zero console/page/HTTP/external errors
+    await page.eval(() => document.querySelector('[data-lens-btn="prep"]').click());
+    await page.waitFor(() => Boolean(document.getElementById('panel-slider-lead')));
+    await page.sleep(140);
+    shots.push(await page.screenshot('mobile_390_rehearse.png'));
+
     assertNoPageErrors(page);
 
     console.log(JSON.stringify({
@@ -441,7 +589,7 @@ export async function runMacroQa() {
       status: 'PASS',
       buildSha256: page.manifest.buildSha256,
       durationMs: Date.now() - t0,
-      unobscuredCanvasPct1440: viewA.unobscuredPct,
+      effectiveMapPct1440: viewA.effectiveMapPct,
       screenshots: shots,
     }, null, 2));
   });
@@ -530,7 +678,6 @@ function buildSyntheticLoopbackRounds() {
 export async function runLoopbackMacroQa() {
   const t0 = Date.now();
   const { rounds, games } = buildSyntheticLoopbackRounds();
-  // Compact rounds through real compactSeriesPayload to prove post-compact loopback hold parity in Chrome (P0-2)
   const compacted = compactSeriesPayload({
     seriesId: 'syn-lb-1',
     eventName: 'Synthetic Loopback',
@@ -590,16 +737,22 @@ export async function runLoopbackMacroQa() {
       pill: document.getElementById('provenance-pill')?.textContent ?? null,
       card: document.getElementById('inspector-card')?.textContent ?? null,
       hasNonce: Boolean(document.querySelector('meta[name="halfstep-nonce"]')?.getAttribute('content')),
+      drillBtnHidden: Boolean(document.querySelector('[data-sub-btn="drill-5v5"]')?.hidden),
+      sourceToggleHidden: Boolean(document.getElementById('btn-source-toggle')?.hidden),
     }));
 
     assert.equal(info.qa.mode, 'local');
+    assert.equal(info.qa.source, 'evidence', 'Local mode must never enter scripted drill');
+    assert.equal(info.drillBtnHidden, true, '5v5 drill shortcut must be hidden in local mode');
+    assert.equal(info.sourceToggleHidden, true, 'Source toggle must be hidden in local mode');
     assert.equal(info.hasNonce, true, 'Loopback server must inject per-process nonce meta tag');
     assert.equal(info.pill, 'Local licensed');
     assert.match(info.card, /1\/2/);
 
-    // Hold Space compare in local loopback mode
+    // Hold Space compare in local loopback mode (>= 220 ms hold)
     await page.eval(() => document.getElementById('workbench').focus());
     await page.keyEvent('keyDown', 'Space', ' ', 32);
+    await page.sleep(270);
     await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === true);
     await page.keyEvent('keyUp', 'Space', ' ', 32);
     await page.waitFor(() => window.__HALFSTEP_QA__.getState().compareActive === false);
@@ -610,16 +763,12 @@ export async function runLoopbackMacroQa() {
     const holdCard = await page.eval(() => document.getElementById('inspector-card')?.textContent ?? '');
     assert.match(holdCard, /1\/1/, 'Post-compact loopback Watch round must preserve exact 1/1 forward hold');
 
-    assert.deepEqual(page.errors.console, [], `Loopback console errors: ${page.errors.console.join('; ')}`);
-    assert.deepEqual(page.errors.page, [], `Loopback page errors: ${page.errors.page.join('; ')}`);
-    assert.deepEqual(page.errors.http, [], `Loopback HTTP errors: ${page.errors.http.join('; ')}`);
-    assert.deepEqual(page.errors.external, [], `Loopback external calls: ${page.errors.external.join('; ')}`);
+    assertNoPageErrors(page);
 
-    // Live license expiry purge check in Chrome (P0-1): advance clock -> re-query -> 403 EXPIRED clears print brief, filters, cursor, aria-live & locks Play
+    // Live license expiry purge check in Chrome (P0-1)
     mockNow = Date.parse('2027-02-01T00:00:00Z');
     await page.eval(() => document.querySelector('[data-layer-btn="origin"]')?.click());
     await page.waitFor(() => document.getElementById('inspector-card')?.textContent?.includes('EXPIRED'));
-    // Attempt to click Play and press 'k' after expiry -> cursor must stay stopped & locked
     await page.eval(() => document.getElementById('btn-play')?.click());
     await page.keyEvent('keyDown', 'KeyK', 'k', 75);
     await page.keyEvent('keyUp', 'KeyK', 'k', 75);
@@ -633,10 +782,12 @@ export async function runLoopbackMacroQa() {
       playBtnDisabled: Boolean(document.getElementById('btn-play')?.disabled),
       roundReadout: document.getElementById('round-readout')?.textContent ?? '',
       ariaLiveLen: document.getElementById('aria-live')?.textContent?.trim().length ?? -1,
+      feedHidden: Boolean(document.getElementById('event-feed')?.hidden),
     }));
     assert.match(expState.card, /EXPIRED/);
     assert.equal(expState.briefLen, 0, 'Print brief must be completely empty after EXPIRED');
     assert.equal(expState.teamOptions, 0, 'Filter select options must be completely cleared after EXPIRED');
+    assert.equal(expState.feedHidden, true, 'Event feed must be hidden and purged after EXPIRED');
     assert.equal(expState.qa?.digest, null, 'Digest must be null after EXPIRED');
     assert.equal(expState.qa?.team, '', 'query.team must be purged after EXPIRED');
     assert.equal(expState.qa?.vetoPoolLength, 0, 'vetoPool must be purged after EXPIRED');
@@ -650,7 +801,7 @@ export async function runLoopbackMacroQa() {
     assert.equal(expState.ariaLiveLen, 0, 'aria-live must be cleared after EXPIRED');
   }, { width: 1440, height: 900, customServer });
 
-  // Exact R2 P0-1 compare-replay 403 EXPIRED check in live Chrome: 2nd /v1/replay returns 403 EXPIRED
+  // Exact R2 P0-1 compare-replay 403 EXPIRED check in live Chrome
   let replayHits = 0;
   const compareExpSrv = createLocalServer({
     host: '127.0.0.1',
